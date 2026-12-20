@@ -16,5 +16,10 @@
 			"description": "While any cheat is active, level completions are not saved.",
 			"default": true
 		}
+	},
+	"resources": {
+		"sprites": [
+			"bubble.png"
+		]
 	}
 }
