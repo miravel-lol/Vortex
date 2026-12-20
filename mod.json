@@ -1,0 +1,21 @@
+{
+	"geode": "6.1.0",
+	"gd": {
+		"win": "2.2091",
+		"android32": "2.2091",
+		"android64": "2.2091"
+	},
+	"id": "miravel.vortex",
+	"name": "Vortex",
+	"version": "v0.1.0",
+	"developer": "Miravel",
+	"description": "Vortex: custom mod menu with cheats and utilities.",
+	"settings": {
+		"safe-mode": {
+			"type": "bool",
+			"name": "Safe mode",
+			"description": "While any cheat is active, level completions are not saved.",
+			"default": true
+		}
+	}
+}
