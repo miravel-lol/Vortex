@@ -141,15 +141,22 @@ class $modify(CheatMenuLayer, MenuLayer) {
 		if (!MenuLayer::init()) return false;
 
 		auto sprite = ButtonSprite::create("Vortex");
+		sprite->setScale(0.8f);
 		auto button = CCMenuItemSpriteExtra::create(
 			sprite, this, menu_selector(CheatMenuLayer::onOpenCheatMenu)
 		);
 		button->setID("cheat-menu-button"_spr);
 
-		if (auto menu = this->getChildByID("bottom-menu")) {
-			menu->addChild(button);
-			menu->updateLayout();
-		}
+		// Own menu at a fixed position (top-left), so it does not depend
+		// on the layout of the game's built-in menus.
+		auto winSize = CCDirector::get()->getWinSize();
+		auto menu = CCMenu::create();
+		menu->setID("cheat-menu"_spr);
+		menu->setPosition(ccp(70.f, winSize.height - 30.f));
+		menu->addChild(button);
+		this->addChild(menu, 100);
+
+		log::info("Vortex: menu button added");
 		return true;
 	}
 
