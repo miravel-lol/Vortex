@@ -131,7 +131,11 @@ protected:
 	bool init() override {
 		if (!CCLayer::init()) return false;
 
-		m_bubble = CCSprite::create("bubble.png"_spr);
+				m_bubble = CCSprite::create("bubble.png"_spr);
+		if (!m_bubble) {
+			log::error("Vortex: bubble.png not found, using fallback sprite");
+			m_bubble = CCSprite::createWithSpriteFrameName("GJ_button_01.png");
+		}
 		if (!m_bubble) return false;
 
 		m_baseScale = 38.f / m_bubble->getContentSize().width;
@@ -226,7 +230,10 @@ class $modify(CheatMenuLayer, MenuLayer) {
 		if (auto bubble = VortexBubble::create()) {
 			bubble->setID("vortex-bubble"_spr);
 			this->addChild(bubble, 100);
-			log::info("Vortex: bubble added to main menu");
+						log::info("Vortex: bubble added to main menu");
+		}
+		Notification::create("Vortex loaded", NotificationIcon::Success)->show();
+		return true;
 		}
 		return true;
 	}
