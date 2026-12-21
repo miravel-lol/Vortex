@@ -264,8 +264,8 @@ class $modify(CheatMenuLayer, MenuLayer) {
 // ---------------------------------------------------------------
 
 class $modify(CheatPlayLayer, PlayLayer) {
-	bool init(GJGameLevel* level, bool useReplay, bool dontCreateObjects) {
-		if (!PlayLayer::init(level, useReplay, dontCreateObjects)) return false;
+	bool init(GJGameLevel* level, bool dontCreateObjects) {
+		if (!PlayLayer::init(level, dontCreateObjects)) return false;
 
 		if (auto bubble = VortexBubble::create()) {
 			bubble->setID("vortex-bubble"_spr);
