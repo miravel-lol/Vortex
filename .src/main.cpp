@@ -925,6 +925,10 @@ class $modify(CheatPlayLayer, PlayLayer) {
 
 // Menu button in the pause menu (the bubble is hidden inside a level) + Confirm exit.
 class $modify(VortexPauseLayer, PauseLayer) {
+	struct Fields {
+		bool confirmed = false;
+	};
+
 	void customSetup() {
 		PauseLayer::customSetup();
 
@@ -954,14 +958,19 @@ class $modify(VortexPauseLayer, PauseLayer) {
 	}
 
 	void onQuit(CCObject* sender) {
-		if (!opt("confirm-exit")) {
+		if (m_fields->confirmed || !opt("confirm-exit")) {
+			m_fields->confirmed = false;
 			PauseLayer::onQuit(sender);
 			return;
 		}
+
+		Ref<VortexPauseLayer> self = this;
 		createQuickPopup(
 			"Quit level?", "Do you really want to leave this level?", "Stay", "Quit",
-			[this, sender](FLAlertLayer*, bool btn2) {
-				if (btn2) PauseLayer::onQuit(sender);
+			[self, sender](FLAlertLayer*, bool btn2) {
+				if (!btn2) return;
+				self->m_fields->confirmed = true;
+				self->onQuit(sender);
 			}
 		);
 	}
