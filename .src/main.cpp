@@ -38,7 +38,7 @@ $on_mod(Loaded) {
 // ---------------------------------------------------------------
 
 static const float PI_F = 3.14159265f;
-static const char* VORTEX_VERSION = "v0.2.3";
+static const char* VORTEX_VERSION = "v0.2.4";
 
 static const int PALETTE_COUNT = 10;
 static const ccColor3B PALETTE[PALETTE_COUNT] = {
@@ -101,6 +101,11 @@ static CCDrawNode* makeRoundedNode(float w, float h, float r, ccColor4F fill, fl
 }
 
 static const ccColor4F NO_BORDER = {0.f, 0.f, 0.f, 0.f};
+
+// Translucent white for draw nodes: the color must be multiplied by its alpha.
+static ccColor4F whiteA(float a) {
+	return ccc4f(a, a, a, a);
+}
 
 static const int TAB_COUNT = 4;
 static const char* TAB_NAMES[TAB_COUNT] = {"Cheats", "Utilities", "Visual", "Settings"};
@@ -200,7 +205,7 @@ protected:
 
 		// thin outline around the window
 		auto border = makeRoundedNode(
-			W, H, 16.f, ccc4f(0.f, 0.f, 0.f, 0.f), 0.6f, ccc4f(1.f, 1.f, 1.f, 0.5f)
+			W, H, 16.f, ccc4f(0.f, 0.f, 0.f, 0.f), 0.6f, whiteA(0.5f)
 		);
 		m_mainLayer->addChild(border, -3);
 
@@ -295,7 +300,7 @@ protected:
 		closeNode->setContentSize(CCSize(24.f, 24.f));
 		closeNode->setAnchorPoint(ccp(0.5f, 0.5f));
 		closeNode->ignoreAnchorPointForPosition(false);
-		closeNode->addChild(makeRoundedNode(24.f, 24.f, 8.f, ccc4f(1.f, 1.f, 1.f, 0.20f), 0.f, NO_BORDER));
+		closeNode->addChild(makeRoundedNode(24.f, 24.f, 8.f, whiteA(0.20f), 0.f, NO_BORDER));
 		auto x = CCLabelBMFont::create("x", "bigFont.fnt");
 		x->setScale(0.5f);
 		x->setPosition(ccp(12.f, 12.f));
@@ -403,7 +408,7 @@ protected:
 		auto track = CCDrawNode::create();
 		node->addChild(track);
 
-		auto knob = makeRoundedNode(14.f, 14.f, 7.f, ccc4f(1.f, 1.f, 1.f, 1.f), 0.f, NO_BORDER);
+		auto knob = makeRoundedNode(14.f, 14.f, 6.5f, ccc4f(1.f, 1.f, 1.f, 1.f), 0.f, NO_BORDER);
 		node->addChild(knob, 1);
 
 		*trackOut = track;
@@ -415,8 +420,8 @@ protected:
 
 	void setSwitch(CCDrawNode* track, CCDrawNode* knob, bool on, bool animate) {
 		track->clear();
-		auto pts = roundedRect(40.f, 20.f, 10.f);
-		ccColor4F fill = on ? ccc4f(0.55f, 0.42f, 1.f, 1.f) : ccc4f(1.f, 1.f, 1.f, 0.16f);
+		auto pts = roundedRect(40.f, 20.f, 9.5f);
+		ccColor4F fill = on ? ccc4f(0.55f, 0.42f, 1.f, 1.f) : whiteA(0.16f);
 		track->drawPolygon(pts.data(), static_cast<unsigned int>(pts.size()), fill, 0.f, NO_BORDER);
 
 		// knob center is at x = 10 (off) or 30 (on); the node origin is its corner
@@ -435,7 +440,7 @@ protected:
 		node->setAnchorPoint(ccp(0.5f, 0.5f));
 		node->ignoreAnchorPointForPosition(false);
 
-		node->addChild(makeRoundedNode(26.f, 22.f, 8.f, ccc4f(1.f, 1.f, 1.f, 0.18f), 0.f, NO_BORDER));
+		node->addChild(makeRoundedNode(26.f, 22.f, 8.f, whiteA(0.18f), 0.f, NO_BORDER));
 
 		auto label = CCLabelBMFont::create(text, "bigFont.fnt");
 		label->setScale(0.7f);
