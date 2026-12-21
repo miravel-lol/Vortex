@@ -1,12 +1,9 @@
 #include <Geode/Geode.hpp>
-#include <Geode/modify/MenuLayer.hpp>
+#include <Geode/modify/CCDirector.hpp>
 #include <Geode/modify/PlayLayer.hpp>
+#include <Geode/modify/PauseLayer.hpp>
 
 using namespace geode::prelude;
-
-// ---------------------------------------------------------------
-// Settings helpers
-// ---------------------------------------------------------------
 
 static const float SPEEDS[] = {0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 3.0f};
 static const int SPEED_COUNT = sizeof(SPEEDS) / sizeof(SPEEDS[0]);
@@ -28,14 +25,9 @@ static void applySpeed(float speed) {
 	CCDirector::get()->getScheduler()->setTimeScale(speed);
 }
 
-// Restore the saved speed when the game starts.
 $on_mod(Loaded) {
 	CCDirector::get()->getScheduler()->setTimeScale(getSpeed());
 }
-
-// ---------------------------------------------------------------
-// The menu popup
-// ---------------------------------------------------------------
 
 class CheatMenuPopup : public Popup {
 protected:
@@ -47,7 +39,6 @@ protected:
 		this->setID("vortex-popup"_spr);
 		this->setTitle("Vortex");
 
-		// --- Noclip toggle ---
 		auto noclipToggle = CCMenuItemToggler::createWithStandardSprites(
 			this, menu_selector(CheatMenuPopup::onNoclip), 0.7f
 		);
@@ -59,7 +50,6 @@ protected:
 		noclipLabel->setAnchorPoint(ccp(0, 0.5f));
 		m_mainLayer->addChildAtPosition(noclipLabel, Anchor::Center, ccp(-55, 30));
 
-		// --- Speedhack ---
 		auto speedTitle = CCLabelBMFont::create("Speed", "bigFont.fnt");
 		speedTitle->setScale(0.55f);
 		m_mainLayer->addChildAtPosition(speedTitle, Anchor::Center, ccp(0, -10));
@@ -103,8 +93,6 @@ protected:
 	}
 
 	void onNoclip(CCObject* sender) {
-		// The toggler flips its state after this callback, so the new
-		// value is the opposite of what it currently shows.
 		auto toggler = static_cast<CCMenuItemToggler*>(sender);
 		Mod::get()->setSavedValue<bool>("noclip", !toggler->isToggled());
 	}
@@ -133,10 +121,6 @@ public:
 	}
 };
 
-// ---------------------------------------------------------------
-// Draggable bubble: tap = open menu, drag = move
-// ---------------------------------------------------------------
-
 class VortexBubble : public CCLayer {
 protected:
 	CCSprite* m_bubble = nullptr;
@@ -155,7 +139,6 @@ protected:
 		}
 		if (!m_bubble) return false;
 
-		// Bubble is about 38 points wide.
 		m_baseScale = 38.f / m_bubble->getContentSize().width;
 		m_bubble->setScale(m_baseScale);
 		this->addChild(m_bubble);
@@ -241,41 +224,26 @@ public:
 	}
 };
 
-// ---------------------------------------------------------------
-// Put the bubble on the main menu
-// ---------------------------------------------------------------
+// Bubble on every scene, except inside a level or the editor.
+class $modify(VortexDirector, CCDirector) {
+	void willSwitchToScene(CCScene* newScene) {
+		CCDirector::willSwitchToScene(newScene);
 
-class $modify(CheatMenuLayer, MenuLayer) {
-	bool init() {
-		if (!MenuLayer::init()) return false;
+		if (!newScene) return;
+		if (typeinfo_cast<CCTransitionScene*>(newScene)) return;
+		if (newScene->getChildByType<PlayLayer>(0)) return;
+		if (newScene->getChildByType<LevelEditorLayer>(0)) return;
+		if (newScene->getChildByID("vortex-bubble"_spr)) return;
 
 		if (auto bubble = VortexBubble::create()) {
 			bubble->setID("vortex-bubble"_spr);
-			this->addChild(bubble, 100);
-			log::info("Vortex: bubble added to main menu");
+			newScene->addChild(bubble, 100);
 		}
-		Notification::create("Vortex v0.1.1 loaded", NotificationIcon::Success)->show();
-		return true;
 	}
 };
 
-// ---------------------------------------------------------------
-// Gameplay hooks
-// ---------------------------------------------------------------
-
 class $modify(CheatPlayLayer, PlayLayer) {
-	bool init(GJGameLevel* level, bool dontCreateObjects) {
-		if (!PlayLayer::init(level, dontCreateObjects)) return false;
-
-		if (auto bubble = VortexBubble::create()) {
-			bubble->setID("vortex-bubble"_spr);
-			this->addChild(bubble, 1000);
-		}
-		return true;
-	}
-
 	void destroyPlayer(PlayerObject* player, GameObject* object) {
-		// Always let the anti-cheat spike kill the player.
 		if (object == m_anticheatSpike || !isNoclip()) {
 			PlayLayer::destroyPlayer(player, object);
 		}
@@ -292,5 +260,36 @@ class $modify(CheatPlayLayer, PlayLayer) {
 			return;
 		}
 		PlayLayer::levelComplete();
+	}
+};
+
+// Menu button in the pause menu (the bubble is hidden inside a level).
+class $modify(VortexPauseLayer, PauseLayer) {
+	void customSetup() {
+		PauseLayer::customSetup();
+
+		auto sprite = CCSprite::create("bubble.png"_spr);
+		if (!sprite) sprite = CCSprite::createWithSpriteFrameName("GJ_button_01.png");
+		sprite->setScale(36.f / sprite->getContentSize().width);
+
+		auto btn = CCMenuItemSpriteExtra::create(
+			sprite, this, menu_selector(VortexPauseLayer::onVortex)
+		);
+		btn->setID("vortex-pause-button"_spr);
+
+		if (auto menu = this->getChildByID("right-button-menu")) {
+			menu->addChild(btn);
+			menu->updateLayout();
+		} else {
+			auto winSize = CCDirector::get()->getWinSize();
+			auto menu = CCMenu::create();
+			menu->setPosition(ccp(winSize.width - 40.f, 40.f));
+			menu->addChild(btn);
+			this->addChild(menu, 10);
+		}
+	}
+
+	void onVortex(CCObject*) {
+		CheatMenuPopup::create()->show();
 	}
 };
