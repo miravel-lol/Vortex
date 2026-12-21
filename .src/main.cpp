@@ -38,7 +38,7 @@ $on_mod(Loaded) {
 // ---------------------------------------------------------------
 
 static const float PI_F = 3.14159265f;
-static const char* VORTEX_VERSION = "v0.2.2";
+static const char* VORTEX_VERSION = "v0.2.3";
 
 static const int PALETTE_COUNT = 10;
 static const ccColor3B PALETTE[PALETTE_COUNT] = {
@@ -99,6 +99,8 @@ static CCDrawNode* makeRoundedNode(float w, float h, float r, ccColor4F fill, fl
 	d->drawPolygon(pts.data(), static_cast<unsigned int>(pts.size()), fill, bw, border);
 	return d;
 }
+
+static const ccColor4F NO_BORDER = {0.f, 0.f, 0.f, 0.f};
 
 static const int TAB_COUNT = 4;
 static const char* TAB_NAMES[TAB_COUNT] = {"Cheats", "Utilities", "Visual", "Settings"};
@@ -164,17 +166,17 @@ protected:
 
 		// soft shadow
 		for (int i = 0; i < 3; i++) {
-			float grow = 4.f + 5.f * static_cast<float>(i);
+			float grow = 3.f + 4.f * static_cast<float>(i);
 			auto shadow = makeRoundedNode(
 				W + grow * 2.f, H + grow * 2.f, 16.f + grow,
-				ccc4f(0.f, 0.f, 0.f, 0.16f - 0.04f * static_cast<float>(i)), 0.f, ccc4f(0.f, 0.f, 0.f, 0.f)
+				ccc4f(0.f, 0.f, 0.f, 0.10f - 0.03f * static_cast<float>(i)), 0.f, NO_BORDER
 			);
 			shadow->setPosition(ccp(-grow, -grow - 3.f));
 			m_mainLayer->addChild(shadow, -5);
 		}
 
 		// rounded clip with the animated gradient inside
-		auto stencil = makeRoundedNode(W, H, 16.f, ccc4f(1.f, 1.f, 1.f, 1.f), 0.f, ccc4f(0.f, 0.f, 0.f, 0.f));
+		auto stencil = makeRoundedNode(W, H, 16.f, ccc4f(1.f, 1.f, 1.f, 1.f), 0.f, NO_BORDER);
 		auto clip = CCClippingNode::create(stencil);
 		m_mainLayer->addChild(clip, -4);
 
@@ -196,9 +198,9 @@ protected:
 		auto dim = CCLayerColor::create(ccc4(0, 0, 0, 38), W, H);
 		clip->addChild(dim, 3);
 
-		// thin outline
+		// thin outline around the window
 		auto border = makeRoundedNode(
-			W, H, 16.f, ccc4f(0.f, 0.f, 0.f, 0.f), 1.5f, ccc4f(1.f, 1.f, 1.f, 0.38f)
+			W, H, 16.f, ccc4f(0.f, 0.f, 0.f, 0.f), 0.6f, ccc4f(1.f, 1.f, 1.f, 0.5f)
 		);
 		m_mainLayer->addChild(border, -3);
 
@@ -208,7 +210,7 @@ protected:
 	}
 
 	void addPanel(float x, float y, float w, float h, float alpha) {
-		auto p = makeRoundedNode(w, h, 12.f, ccc4f(0.f, 0.f, 0.f, alpha), 1.f, ccc4f(1.f, 1.f, 1.f, 0.14f));
+		auto p = makeRoundedNode(w, h, 12.f, ccc4f(0.f, 0.f, 0.f, alpha), 0.f, NO_BORDER);
 		p->setPosition(ccp(x, y));
 		m_mainLayer->addChild(p, -2);
 	}
@@ -280,11 +282,33 @@ protected:
 		m_mainLayer->addChild(title, 1);
 
 		auto ver = CCLabelBMFont::create(VORTEX_VERSION, "chatFont.fnt");
-		ver->setScale(0.55f);
+		ver->setScale(0.5f);
 		ver->setOpacity(150);
 		ver->setAnchorPoint(ccp(1.f, 0.5f));
-		ver->setPosition(ccp(W - 20.f, 232.f));
+		ver->setPosition(ccp(W - 50.f, 232.f));
 		m_mainLayer->addChild(ver, 1);
+
+		// our own close button instead of the green one from the game
+		m_closeBtn->setVisible(false);
+
+		auto closeNode = CCNode::create();
+		closeNode->setContentSize(CCSize(24.f, 24.f));
+		closeNode->setAnchorPoint(ccp(0.5f, 0.5f));
+		closeNode->ignoreAnchorPointForPosition(false);
+		closeNode->addChild(makeRoundedNode(24.f, 24.f, 8.f, ccc4f(1.f, 1.f, 1.f, 0.20f), 0.f, NO_BORDER));
+		auto x = CCLabelBMFont::create("x", "bigFont.fnt");
+		x->setScale(0.5f);
+		x->setPosition(ccp(12.f, 12.f));
+		closeNode->addChild(x, 1);
+
+		auto closeBtn = CCMenuItemSpriteExtra::create(
+			closeNode, this, menu_selector(CheatMenuPopup::onCloseBtn)
+		);
+		m_buttonMenu->addChildAtPosition(closeBtn, Anchor::Center, ccp(W / 2.f - 26.f, 231.f - H / 2.f));
+	}
+
+	void onCloseBtn(CCObject* sender) {
+		this->onClose(sender);
 	}
 
 	// ----- tabs (left column) -----
@@ -312,17 +336,13 @@ protected:
 	void buildTabBar() {
 		// resting pills
 		for (int i = 0; i < TAB_COUNT; i++) {
-			auto pill = makeRoundedNode(
-				TAB_W, TAB_H, 10.f, ccc4f(0.f, 0.f, 0.f, 0.28f), 1.f, ccc4f(1.f, 1.f, 1.f, 0.16f)
-			);
+			auto pill = makeRoundedNode(TAB_W, TAB_H, 10.f, ccc4f(0.f, 0.f, 0.f, 0.30f), 0.f, NO_BORDER);
 			pill->setPosition(ccp(TAB_CX - TAB_W / 2.f, TAB_Y[i] - TAB_H / 2.f));
 			m_mainLayer->addChild(pill, -1);
 		}
 
 		// the sliding highlight
-		m_selector = makeRoundedNode(
-			TAB_W, TAB_H, 10.f, ccc4f(0.80f, 0.74f, 1.f, 1.f), 1.f, ccc4f(1.f, 1.f, 1.f, 0.95f)
-		);
+		m_selector = makeRoundedNode(TAB_W, TAB_H, 10.f, ccc4f(0.80f, 0.74f, 1.f, 1.f), 0.f, NO_BORDER);
 		m_mainLayer->addChild(m_selector, -1);
 
 		// labels + touch areas
@@ -333,7 +353,7 @@ protected:
 			node->ignoreAnchorPointForPosition(false);
 
 			auto label = CCLabelBMFont::create(TAB_NAMES[i], "chatFont.fnt");
-			label->setScale(0.78f);
+			label->setScale(0.72f);
 			label->setPosition(ccp(TAB_W / 2.f, TAB_H / 2.f));
 			node->addChild(label, 1);
 			m_tabLabels[i] = label;
@@ -369,9 +389,7 @@ protected:
 	// ----- reusable widgets -----
 
 	void addCard(CCNode* parent, float cy) {
-		auto card = makeRoundedNode(
-			CARD_W, CARD_H, 9.f, ccc4f(0.f, 0.f, 0.f, 0.28f), 1.f, ccc4f(1.f, 1.f, 1.f, 0.10f)
-		);
+		auto card = makeRoundedNode(CARD_W, CARD_H, 9.f, ccc4f(0.f, 0.f, 0.f, 0.30f), 0.f, NO_BORDER);
 		card->setPosition(ccp(W / 2.f + CX - CARD_W / 2.f, H / 2.f + cy - CARD_H / 2.f));
 		parent->addChild(card);
 	}
@@ -385,8 +403,7 @@ protected:
 		auto track = CCDrawNode::create();
 		node->addChild(track);
 
-		auto knob = CCDrawNode::create();
-		knob->drawDot(ccp(0.f, 0.f), 7.f, ccc4f(1.f, 1.f, 1.f, 1.f));
+		auto knob = makeRoundedNode(14.f, 14.f, 7.f, ccc4f(1.f, 1.f, 1.f, 1.f), 0.f, NO_BORDER);
 		node->addChild(knob, 1);
 
 		*trackOut = track;
@@ -399,12 +416,11 @@ protected:
 	void setSwitch(CCDrawNode* track, CCDrawNode* knob, bool on, bool animate) {
 		track->clear();
 		auto pts = roundedRect(40.f, 20.f, 10.f);
-		ccColor4F fill = on ? ccc4f(0.55f, 0.42f, 1.f, 1.f) : ccc4f(0.08f, 0.06f, 0.16f, 0.65f);
-		track->drawPolygon(
-			pts.data(), static_cast<unsigned int>(pts.size()), fill, 1.f, ccc4f(1.f, 1.f, 1.f, 0.35f)
-		);
+		ccColor4F fill = on ? ccc4f(0.55f, 0.42f, 1.f, 1.f) : ccc4f(1.f, 1.f, 1.f, 0.16f);
+		track->drawPolygon(pts.data(), static_cast<unsigned int>(pts.size()), fill, 0.f, NO_BORDER);
 
-		CCPoint target = ccp(on ? 30.f : 10.f, 10.f);
+		// knob center is at x = 10 (off) or 30 (on); the node origin is its corner
+		CCPoint target = ccp((on ? 30.f : 10.f) - 7.f, 3.f);
 		knob->stopAllActions();
 		if (animate) {
 			knob->runAction(CCEaseExponentialOut::create(CCMoveTo::create(0.18f, target)));
@@ -419,12 +435,10 @@ protected:
 		node->setAnchorPoint(ccp(0.5f, 0.5f));
 		node->ignoreAnchorPointForPosition(false);
 
-		node->addChild(makeRoundedNode(
-			26.f, 22.f, 8.f, ccc4f(1.f, 1.f, 1.f, 0.20f), 1.f, ccc4f(1.f, 1.f, 1.f, 0.45f)
-		));
+		node->addChild(makeRoundedNode(26.f, 22.f, 8.f, ccc4f(1.f, 1.f, 1.f, 0.18f), 0.f, NO_BORDER));
 
 		auto label = CCLabelBMFont::create(text, "bigFont.fnt");
-		label->setScale(0.55f);
+		label->setScale(0.7f);
 		label->setPosition(ccp(13.f, 11.f));
 		node->addChild(label, 1);
 
@@ -437,34 +451,34 @@ protected:
 		CCMenu* menu = nullptr;
 		auto node = this->makeTab(0, menu);
 
-		float c1 = CY + 55.f;
-		float c2 = CY + 5.f;
+		float c1 = CY + 68.f;
+		float c2 = CY + 16.f;
 
 		this->addCard(node, c1);
-		this->addText(node, "Noclip", ccp(-58.f, c1 + 7.f), 0.8f, true);
-		this->addText(node, "Pass through obstacles", ccp(-58.f, c1 - 9.f), 0.55f, true, 150);
+		this->addText(node, "Noclip", ccp(-58.f, c1 + 8.f), 0.72f, true);
+		this->addText(node, "Pass through obstacles", ccp(-58.f, c1 - 8.f), 0.5f, true, 150);
 		auto noclipSwitch = this->makeSwitch(
 			isNoclip(), menu_selector(CheatMenuPopup::onNoclip), &m_noclipTrack, &m_noclipKnob
 		);
-		menu->addChildAtPosition(noclipSwitch, Anchor::Center, ccp(CX + 103.f, c1));
+		menu->addChildAtPosition(noclipSwitch, Anchor::Center, ccp(CX + 95.f, c1));
 
 		this->addCard(node, c2);
-		this->addText(node, "Speed", ccp(-58.f, c2 + 7.f), 0.8f, true);
-		this->addText(node, "Game speed multiplier", ccp(-58.f, c2 - 9.f), 0.55f, true, 150);
+		this->addText(node, "Speed", ccp(-58.f, c2 + 8.f), 0.72f, true);
+		this->addText(node, "Game speed multiplier", ccp(-58.f, c2 - 8.f), 0.5f, true, 150);
 
 		auto minusBtn = this->makeSmallButton("-", menu_selector(CheatMenuPopup::onSpeedDown));
-		menu->addChildAtPosition(minusBtn, Anchor::Center, ccp(CX + 38.f, c2));
+		menu->addChildAtPosition(minusBtn, Anchor::Center, ccp(CX + 32.f, c2));
 
 		m_speedLabel = CCLabelBMFont::create("1.00x", "goldFont.fnt");
 		m_speedLabel->setScale(0.5f);
-		node->addChildAtPosition(m_speedLabel, Anchor::Center, ccp(CX + 71.f, c2));
+		node->addChildAtPosition(m_speedLabel, Anchor::Center, ccp(CX + 67.f, c2));
 
 		auto plusBtn = this->makeSmallButton("+", menu_selector(CheatMenuPopup::onSpeedUp));
-		menu->addChildAtPosition(plusBtn, Anchor::Center, ccp(CX + 104.f, c2));
+		menu->addChildAtPosition(plusBtn, Anchor::Center, ccp(CX + 102.f, c2));
 		this->refreshSpeedLabel();
 
-		this->addText(node, "Safe mode: completions are not saved", ccp(CX, CY - 52.f), 0.55f, false, 130);
-		this->addText(node, "while any cheat is on (see mod settings)", ccp(CX, CY - 66.f), 0.55f, false, 130);
+		this->addText(node, "Safe mode: completions are not saved", ccp(CX, CY - 62.f), 0.5f, false, 120);
+		this->addText(node, "while any cheat is on (see mod settings)", ccp(CX, CY - 76.f), 0.5f, false, 120);
 	}
 
 	void refreshSpeedLabel() {
@@ -509,10 +523,10 @@ protected:
 		CCMenu* menu = nullptr;
 		auto node = this->makeTab(index, menu);
 
-		float c1 = CY + 55.f;
+		float c1 = CY + 68.f;
 		this->addCard(node, c1);
-		this->addText(node, name, ccp(-58.f, c1 + 7.f), 0.8f, true);
-		this->addText(node, "Coming in the next update", ccp(-58.f, c1 - 9.f), 0.55f, true, 150);
+		this->addText(node, name, ccp(-58.f, c1 + 8.f), 0.72f, true);
+		this->addText(node, "Coming in the next update", ccp(-58.f, c1 - 8.f), 0.5f, true, 150);
 	}
 
 	// ----- tab: Settings -----
@@ -521,15 +535,15 @@ protected:
 		CCMenu* menu = nullptr;
 		auto node = this->makeTab(3, menu);
 
-		float rowCy[2] = {CY + 55.f, CY + 5.f};
+		float rowCy[2] = {CY + 68.f, CY + 16.f};
 		const char* rowName[2] = {"Color 1", "Color 2"};
 
 		for (int k = 0; k < 2; k++) {
 			this->addCard(node, rowCy[k]);
-			this->addText(node, rowName[k], ccp(-58.f, rowCy[k] + 11.f), 0.7f, true);
+			this->addText(node, rowName[k], ccp(-58.f, rowCy[k] + 11.f), 0.68f, true);
 
 			auto marker = makeRoundedNode(
-				24.f, 24.f, 7.f, ccc4f(0.f, 0.f, 0.f, 0.f), 2.f, ccc4f(1.f, 1.f, 1.f, 1.f)
+				24.f, 24.f, 7.f, ccc4f(0.f, 0.f, 0.f, 0.f), 1.2f, ccc4f(1.f, 1.f, 1.f, 1.f)
 			);
 			node->addChild(marker, 1);
 			m_markers[k] = marker;
@@ -542,7 +556,7 @@ protected:
 				sw->addChild(makeRoundedNode(
 					18.f, 18.f, 5.f,
 					ccc4f(PALETTE[i].r / 255.f, PALETTE[i].g / 255.f, PALETTE[i].b / 255.f, 1.f),
-					1.f, ccc4f(1.f, 1.f, 1.f, 0.30f)
+					0.f, NO_BORDER
 				));
 				auto btn = CCMenuItemSpriteExtra::create(
 					sw, this,
@@ -554,20 +568,20 @@ protected:
 			}
 		}
 
-		float c3 = CY - 45.f;
+		float c3 = CY - 36.f;
 		this->addCard(node, c3);
-		this->addText(node, "Animated", ccp(-58.f, c3 + 7.f), 0.8f, true);
-		this->addText(node, "Off = static gradient", ccp(-58.f, c3 - 9.f), 0.55f, true, 150);
+		this->addText(node, "Animated", ccp(-58.f, c3 + 8.f), 0.72f, true);
+		this->addText(node, "Off = static gradient", ccp(-58.f, c3 - 8.f), 0.5f, true, 150);
 		auto animSwitch = this->makeSwitch(
 			isAnimated(), menu_selector(CheatMenuPopup::onAnimToggle), &m_animTrack, &m_animKnob
 		);
-		menu->addChildAtPosition(animSwitch, Anchor::Center, ccp(CX + 103.f, c3));
+		menu->addChildAtPosition(animSwitch, Anchor::Center, ccp(CX + 95.f, c3));
 
-		this->addText(node, "Drag the bubble to move it", ccp(CX, CY - 80.f), 0.55f, false, 120);
+		this->addText(node, "Drag the bubble to move it", ccp(CX, CY - 80.f), 0.5f, false, 110);
 	}
 
 	float markerRowY(int k) {
-		float rowCy[2] = {CY + 55.f, CY + 5.f};
+		float rowCy[2] = {CY + 68.f, CY + 16.f};
 		return rowCy[k] - 8.f;
 	}
 
