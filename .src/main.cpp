@@ -37,6 +37,8 @@ $on_mod(Loaded) {
 // Menu style: palette and helpers
 // ---------------------------------------------------------------
 
+static const float PI_F = 3.14159265f;
+
 static const int PALETTE_COUNT = 10;
 static const ccColor3B PALETTE[PALETTE_COUNT] = {
 	{139, 92, 246},   // purple
@@ -72,13 +74,30 @@ static ccColor3B lerpColor(ccColor3B a, ccColor3B b, float t) {
 	};
 }
 
+// Points of a rounded rectangle (counter-clockwise), origin at bottom-left.
+static std::vector<CCPoint> roundedRect(float w, float h, float r) {
+	std::vector<CCPoint> pts;
+	const int seg = 6;
+	auto arc = [&](float cx, float cy, float a0) {
+		for (int i = 0; i <= seg; i++) {
+			float a = a0 + (PI_F / 2.f) * static_cast<float>(i) / static_cast<float>(seg);
+			pts.push_back(ccp(cx + r * std::cos(a), cy + r * std::sin(a)));
+		}
+	};
+	arc(w - r, h - r, 0.f);
+	arc(r, h - r, PI_F / 2.f);
+	arc(r, r, PI_F);
+	arc(w - r, r, PI_F * 1.5f);
+	return pts;
+}
+
 static const int TAB_COUNT = 4;
 static const char* TAB_NAMES[TAB_COUNT] = {"Cheats", "Utilities", "Visual", "Settings"};
-static const float TAB_X[TAB_COUNT] = {-126.f, -42.f, 42.f, 126.f};
-static const float ROW_Y[2] = {36.f, 6.f};
+static const float TAB_Y[TAB_COUNT] = {180.f, 142.f, 104.f, 66.f};
+static const float ROW_Y[2] = {28.f, -22.f};
 
 static float swatchX(int i) {
-	return -75.f + 22.f * static_cast<float>(i);
+	return -32.f + 20.f * static_cast<float>(i);
 }
 
 // ---------------------------------------------------------------
@@ -87,14 +106,18 @@ static float swatchX(int i) {
 
 class CheatMenuPopup : public Popup {
 protected:
-	static constexpr float W = 340.f;
+	static constexpr float W = 400.f;
 	static constexpr float H = 250.f;
+	static constexpr float TAB_W = 88.f;
+	static constexpr float TAB_H = 28.f;
+	static constexpr float TAB_CX = 66.f;
+	static constexpr float CX = 58.f;
 
 	CCLayerGradient* m_gradA = nullptr;
 	CCLayerGradient* m_gradB = nullptr;
 	CCLayerColor* m_dim = nullptr;
-	CCLayerColor* m_underline = nullptr;
 	CCNode* m_tabs[TAB_COUNT] = {};
+	CCDrawNode* m_tabBg[TAB_COUNT] = {};
 	CCLabelBMFont* m_tabLabels[TAB_COUNT] = {};
 	CCLayerColor* m_markers[2] = {};
 	CCLabelBMFont* m_speedLabel = nullptr;
@@ -122,6 +145,17 @@ protected:
 
 	// ----- background -----
 
+	void addPanel(float x, float y, float w, float h, float alpha) {
+		auto d = CCDrawNode::create();
+		auto pts = roundedRect(w, h, 10.f);
+		d->drawPolygon(
+			pts.data(), static_cast<unsigned int>(pts.size()),
+			ccc4f(0.f, 0.f, 0.f, alpha), 1.f, ccc4f(1.f, 1.f, 1.f, 0.18f)
+		);
+		d->setPosition(ccp(x, y));
+		m_mainLayer->addChild(d, -1);
+	}
+
 	void buildBackground() {
 		float inset = 8.f;
 		CCSize inner(W - inset * 2.f, H - inset * 2.f);
@@ -138,9 +172,12 @@ protected:
 		m_gradB->setPosition(ccp(inset, inset));
 		m_mainLayer->addChild(m_gradB, -1);
 
-		m_dim = CCLayerColor::create(ccc4(0, 0, 0, 70), inner.width, inner.height);
+		m_dim = CCLayerColor::create(ccc4(0, 0, 0, 40), inner.width, inner.height);
 		m_dim->setPosition(ccp(inset, inset));
 		m_mainLayer->addChild(m_dim, -1);
+
+		this->addPanel(16.f, 16.f, 100.f, 198.f, 0.35f);
+		this->addPanel(124.f, 16.f, 268.f, 198.f, 0.25f);
 	}
 
 	void applyBackground() {
@@ -184,7 +221,7 @@ protected:
 		this->applyBackground();
 	}
 
-	// ----- tabs -----
+	// ----- tabs (left column) -----
 
 	CCNode* makeTab(int index, CCMenu*& menuOut) {
 		auto node = CCNode::create();
@@ -216,30 +253,47 @@ protected:
 
 	void buildTabBar() {
 		for (int i = 0; i < TAB_COUNT; i++) {
+			auto node = CCNode::create();
+			node->setContentSize(CCSize(TAB_W, TAB_H));
+			node->setAnchorPoint(ccp(0.5f, 0.5f));
+			node->ignoreAnchorPointForPosition(false);
+
+			auto draw = CCDrawNode::create();
+			node->addChild(draw);
+
 			auto label = CCLabelBMFont::create(TAB_NAMES[i], "bigFont.fnt");
-			label->setScale(0.4f);
+			label->setScale(0.45f);
+			label->setPosition(ccp(TAB_W / 2.f, TAB_H / 2.f));
+			node->addChild(label, 1);
+
+			m_tabBg[i] = draw;
 			m_tabLabels[i] = label;
 
 			auto btn = CCMenuItemSpriteExtra::create(
-				label, this, menu_selector(CheatMenuPopup::onTab)
+				node, this, menu_selector(CheatMenuPopup::onTab)
 			);
 			btn->setTag(i);
-			m_buttonMenu->addChildAtPosition(btn, Anchor::Center, ccp(TAB_X[i], 80.f));
+			m_buttonMenu->addChildAtPosition(
+				btn, Anchor::Center, ccp(TAB_CX - W / 2.f, TAB_Y[i] - H / 2.f)
+			);
 		}
+	}
 
-		m_underline = CCLayerColor::create(ccc4(255, 255, 255, 230), 56.f, 2.f);
-		m_underline->ignoreAnchorPointForPosition(false);
-		m_underline->setAnchorPoint(ccp(0.5f, 0.5f));
-		m_underline->setPosition(ccp(W / 2.f + TAB_X[0], H / 2.f + 66.f));
-		m_mainLayer->addChild(m_underline, 1);
+	void styleTab(int i, bool selected) {
+		auto d = m_tabBg[i];
+		d->clear();
+		auto pts = roundedRect(TAB_W, TAB_H, 9.f);
+		ccColor4F fill = selected ? ccc4f(0.78f, 0.72f, 1.f, 1.f) : ccc4f(0.04f, 0.02f, 0.12f, 0.45f);
+		ccColor4F border = selected ? ccc4f(1.f, 1.f, 1.f, 0.9f) : ccc4f(1.f, 1.f, 1.f, 0.25f);
+		d->drawPolygon(pts.data(), static_cast<unsigned int>(pts.size()), fill, 1.f, border);
+		m_tabLabels[i]->setColor(selected ? ccColor3B{40, 20, 90} : ccColor3B{235, 230, 255});
 	}
 
 	void selectTab(int i) {
 		for (int k = 0; k < TAB_COUNT; k++) {
 			m_tabs[k]->setVisible(k == i);
-			m_tabLabels[k]->setColor(k == i ? ccColor3B{255, 255, 255} : ccColor3B{190, 190, 210});
+			this->styleTab(k, k == i);
 		}
-		m_underline->setPositionX(W / 2.f + TAB_X[i]);
 	}
 
 	void onTab(CCObject* sender) {
@@ -256,24 +310,24 @@ protected:
 			this, menu_selector(CheatMenuPopup::onNoclip), 0.7f
 		);
 		noclipToggle->toggle(isNoclip());
-		menu->addChildAtPosition(noclipToggle, Anchor::Center, ccp(-80.f, 30.f));
-		this->addLabel(node, "Noclip", ccp(-55.f, 30.f), 0.55f, true);
+		menu->addChildAtPosition(noclipToggle, Anchor::Center, ccp(-56.f, 40.f));
+		this->addLabel(node, "Noclip", ccp(-34.f, 40.f), 0.55f, true);
 
-		this->addLabel(node, "Speed", ccp(0.f, -5.f), 0.55f, false);
+		this->addLabel(node, "Speed", ccp(CX, 0.f), 0.55f, false);
 
 		auto minusBtn = CCMenuItemSpriteExtra::create(
 			ButtonSprite::create("-"), this, menu_selector(CheatMenuPopup::onSpeedDown)
 		);
-		menu->addChildAtPosition(minusBtn, Anchor::Center, ccp(-70.f, -35.f));
+		menu->addChildAtPosition(minusBtn, Anchor::Center, ccp(CX - 70.f, -35.f));
 
 		auto plusBtn = CCMenuItemSpriteExtra::create(
 			ButtonSprite::create("+"), this, menu_selector(CheatMenuPopup::onSpeedUp)
 		);
-		menu->addChildAtPosition(plusBtn, Anchor::Center, ccp(70.f, -35.f));
+		menu->addChildAtPosition(plusBtn, Anchor::Center, ccp(CX + 70.f, -35.f));
 
 		m_speedLabel = CCLabelBMFont::create("1.00x", "goldFont.fnt");
 		m_speedLabel->setScale(0.8f);
-		node->addChildAtPosition(m_speedLabel, Anchor::Center, ccp(0.f, -35.f));
+		node->addChildAtPosition(m_speedLabel, Anchor::Center, ccp(CX, -35.f));
 		this->refreshSpeedLabel();
 	}
 
@@ -317,7 +371,7 @@ protected:
 	void buildPlaceholderTab(int index, const char* text) {
 		CCMenu* menu = nullptr;
 		auto node = this->makeTab(index, menu);
-		this->addLabel(node, text, ccp(0.f, 0.f), 0.5f, false);
+		this->addLabel(node, text, ccp(CX, 0.f), 0.5f, false);
 	}
 
 	// ----- tab: Settings -----
@@ -326,11 +380,11 @@ protected:
 		CCMenu* menu = nullptr;
 		auto node = this->makeTab(3, menu);
 
-		this->addLabel(node, "Color 1", ccp(-150.f, ROW_Y[0]), 0.45f, true);
-		this->addLabel(node, "Color 2", ccp(-150.f, ROW_Y[1]), 0.45f, true);
+		this->addLabel(node, "Color 1", ccp(-68.f, ROW_Y[0] + 20.f), 0.4f, true);
+		this->addLabel(node, "Color 2", ccp(-68.f, ROW_Y[1] + 20.f), 0.4f, true);
 
 		for (int k = 0; k < 2; k++) {
-			auto marker = CCLayerColor::create(ccc4(255, 255, 255, 255), 26.f, 26.f);
+			auto marker = CCLayerColor::create(ccc4(255, 255, 255, 255), 22.f, 22.f);
 			marker->ignoreAnchorPointForPosition(false);
 			marker->setAnchorPoint(ccp(0.5f, 0.5f));
 			node->addChild(marker, 1);
@@ -340,7 +394,7 @@ protected:
 		for (int i = 0; i < PALETTE_COUNT; i++) {
 			for (int k = 0; k < 2; k++) {
 				auto sw = CCLayerColor::create(
-					ccc4(PALETTE[i].r, PALETTE[i].g, PALETTE[i].b, 255), 20.f, 20.f
+					ccc4(PALETTE[i].r, PALETTE[i].g, PALETTE[i].b, 255), 17.f, 17.f
 				);
 				sw->ignoreAnchorPointForPosition(false);
 				auto btn = CCMenuItemSpriteExtra::create(
@@ -357,10 +411,10 @@ protected:
 			this, menu_selector(CheatMenuPopup::onAnimToggle), 0.7f
 		);
 		animToggle->toggle(isAnimated());
-		menu->addChildAtPosition(animToggle, Anchor::Center, ccp(-90.f, -30.f));
-		this->addLabel(node, "Animated", ccp(-65.f, -30.f), 0.55f, true);
+		menu->addChildAtPosition(animToggle, Anchor::Center, ccp(-56.f, -62.f));
+		this->addLabel(node, "Animated", ccp(-34.f, -62.f), 0.55f, true);
 
-		this->addLabel(node, "Off = static gradient", ccp(0.f, -65.f), 0.35f, false);
+		this->addLabel(node, "Off = static gradient", ccp(CX, -92.f), 0.35f, false);
 	}
 
 	void refreshMarkers() {
