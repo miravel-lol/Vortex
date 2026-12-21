@@ -6,7 +6,7 @@
 using namespace geode::prelude;
 
 // ---------------------------------------------------------------
-// Cheat state
+// Cheat state and options
 // ---------------------------------------------------------------
 
 static const float SPEEDS[] = {0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 3.0f};
@@ -29,6 +29,18 @@ static void applySpeed(float speed) {
 	CCDirector::get()->getScheduler()->setTimeScale(speed);
 }
 
+// Simple on/off options of the Visual and Utilities tabs.
+static const int TOGGLE_COUNT = 4;
+static const char* TOGGLE_NAMES[TOGGLE_COUNT] = {"hide-attempts", "hitboxes", "fps", "confirm-exit"};
+
+static bool opt(const char* name) {
+	return Mod::get()->getSavedValue<bool>(fmt::format("opt-{}", name), false);
+}
+
+static void setOpt(const char* name, bool value) {
+	Mod::get()->setSavedValue<bool>(fmt::format("opt-{}", name), value);
+}
+
 $on_mod(Loaded) {
 	CCDirector::get()->getScheduler()->setTimeScale(getSpeed());
 }
@@ -38,7 +50,7 @@ $on_mod(Loaded) {
 // ---------------------------------------------------------------
 
 static const float PI_F = 3.14159265f;
-static const char* VORTEX_VERSION = "v0.2.4";
+static const char* VORTEX_VERSION = "v0.3.0";
 
 static const int PALETTE_COUNT = 10;
 static const ccColor3B PALETTE[PALETTE_COUNT] = {
@@ -141,6 +153,8 @@ protected:
 	CCDrawNode* m_noclipKnob = nullptr;
 	CCDrawNode* m_animTrack = nullptr;
 	CCDrawNode* m_animKnob = nullptr;
+	CCDrawNode* m_togTrack[TOGGLE_COUNT] = {};
+	CCDrawNode* m_togKnob[TOGGLE_COUNT] = {};
 	CCLabelBMFont* m_speedLabel = nullptr;
 	float m_time = 0.f;
 
@@ -153,8 +167,8 @@ protected:
 		this->buildHeader();
 		this->buildTabBar();
 		this->buildCheatsTab();
-		this->buildPlaceholderTab(1, "Utilities");
-		this->buildPlaceholderTab(2, "Visual");
+		this->buildUtilitiesTab();
+		this->buildVisualTab();
 		this->buildSettingsTab();
 
 		this->selectTab(0, false);
@@ -450,6 +464,27 @@ protected:
 		return CCMenuItemSpriteExtra::create(node, this, cb);
 	}
 
+	// A card with a title, a description and an on/off switch bound to TOGGLE_NAMES[index].
+	void addToggleRow(CCNode* node, CCMenu* menu, float cy, int index, const char* title, const char* sub) {
+		this->addCard(node, cy);
+		this->addText(node, title, ccp(-58.f, cy + 8.f), 0.72f, true);
+		this->addText(node, sub, ccp(-58.f, cy - 8.f), 0.5f, true, 150);
+
+		auto sw = this->makeSwitch(
+			opt(TOGGLE_NAMES[index]), menu_selector(CheatMenuPopup::onToggle),
+			&m_togTrack[index], &m_togKnob[index]
+		);
+		sw->setTag(index);
+		menu->addChildAtPosition(sw, Anchor::Center, ccp(CX + 95.f, cy));
+	}
+
+	void onToggle(CCObject* sender) {
+		int i = static_cast<CCNode*>(sender)->getTag();
+		bool v = !opt(TOGGLE_NAMES[i]);
+		setOpt(TOGGLE_NAMES[i], v);
+		this->setSwitch(m_togTrack[i], m_togKnob[i], v, true);
+	}
+
 	// ----- tab: Cheats -----
 
 	void buildCheatsTab() {
@@ -522,16 +557,24 @@ protected:
 		this->refreshSpeedLabel();
 	}
 
-	// ----- tabs: Utilities / Visual (placeholders) -----
+	// ----- tab: Utilities -----
 
-	void buildPlaceholderTab(int index, const char* name) {
+	void buildUtilitiesTab() {
 		CCMenu* menu = nullptr;
-		auto node = this->makeTab(index, menu);
+		auto node = this->makeTab(1, menu);
 
-		float c1 = CY + 68.f;
-		this->addCard(node, c1);
-		this->addText(node, name, ccp(-58.f, c1 + 8.f), 0.72f, true);
-		this->addText(node, "Coming in the next update", ccp(-58.f, c1 - 8.f), 0.5f, true, 150);
+		this->addToggleRow(node, menu, CY + 68.f, 2, "FPS counter", "Show frames per second");
+		this->addToggleRow(node, menu, CY + 16.f, 3, "Confirm exit", "Ask before leaving a level");
+	}
+
+	// ----- tab: Visual -----
+
+	void buildVisualTab() {
+		CCMenu* menu = nullptr;
+		auto node = this->makeTab(2, menu);
+
+		this->addToggleRow(node, menu, CY + 68.f, 0, "Hide attempts", "Hide the attempt counter");
+		this->addToggleRow(node, menu, CY + 16.f, 1, "Show hitboxes", "Draw player and object hitboxes");
 	}
 
 	// ----- tab: Settings -----
@@ -735,13 +778,76 @@ public:
 	}
 };
 
-// Bubble on every scene, except inside a level or the editor.
+// ---------------------------------------------------------------
+// FPS counter (top-right corner, shown when the option is on)
+// ---------------------------------------------------------------
+
+class VortexFps : public CCNode {
+protected:
+	CCLabelBMFont* m_label = nullptr;
+	float m_acc = 0.f;
+	int m_frames = 0;
+
+	bool init() override {
+		if (!CCNode::init()) return false;
+
+		m_label = CCLabelBMFont::create("FPS", "chatFont.fnt");
+		m_label->setScale(0.55f);
+		m_label->setOpacity(200);
+		m_label->setAnchorPoint(ccp(1.f, 1.f));
+		auto winSize = CCDirector::get()->getWinSize();
+		m_label->setPosition(ccp(winSize.width - 6.f, winSize.height - 4.f));
+		this->addChild(m_label);
+
+		this->setVisible(opt("fps"));
+		this->scheduleUpdate();
+		return true;
+	}
+
+	void update(float dt) override {
+		this->setVisible(opt("fps"));
+
+		// speedhack scales dt, so undo it to measure real frames
+		float scale = CCDirector::get()->getScheduler()->getTimeScale();
+		if (scale > 0.01f) dt /= scale;
+
+		m_acc += dt;
+		m_frames++;
+		if (m_acc >= 0.5f) {
+			int fps = static_cast<int>(static_cast<float>(m_frames) / m_acc + 0.5f);
+			m_label->setString(fmt::format("{} FPS", fps).c_str());
+			m_acc = 0.f;
+			m_frames = 0;
+		}
+	}
+
+public:
+	static VortexFps* create() {
+		auto ret = new VortexFps();
+		if (ret->init()) {
+			ret->autorelease();
+			return ret;
+		}
+		delete ret;
+		return nullptr;
+	}
+};
+
+// Overlays on every scene: FPS counter everywhere, bubble everywhere except inside a level.
 class $modify(VortexDirector, CCDirector) {
 	void willSwitchToScene(CCScene* newScene) {
 		CCDirector::willSwitchToScene(newScene);
 
 		if (!newScene) return;
 		if (typeinfo_cast<CCTransitionScene*>(newScene)) return;
+
+		if (!newScene->getChildByID("vortex-fps"_spr)) {
+			if (auto fps = VortexFps::create()) {
+				fps->setID("vortex-fps"_spr);
+				newScene->addChild(fps, 1000);
+			}
+		}
+
 		if (newScene->getChildByType<PlayLayer>(0)) return;
 		if (newScene->getChildByType<LevelEditorLayer>(0)) return;
 		if (newScene->getChildByID("vortex-bubble"_spr)) return;
@@ -753,7 +859,15 @@ class $modify(VortexDirector, CCDirector) {
 	}
 };
 
+// ---------------------------------------------------------------
+// Gameplay hooks
+// ---------------------------------------------------------------
+
 class $modify(CheatPlayLayer, PlayLayer) {
+	struct Fields {
+		bool forcedDebug = false;
+	};
+
 	void destroyPlayer(PlayerObject* player, GameObject* object) {
 		if (object == m_anticheatSpike || !isNoclip()) {
 			PlayLayer::destroyPlayer(player, object);
@@ -772,9 +886,44 @@ class $modify(CheatPlayLayer, PlayLayer) {
 		}
 		PlayLayer::levelComplete();
 	}
+
+	// Hide attempts
+	void updateAttempts() {
+		PlayLayer::updateAttempts();
+		if (opt("hide-attempts") && m_attemptLabel) {
+			m_attemptLabel->setVisible(false);
+		}
+	}
+
+	// Show hitboxes
+	bool shouldDrawDebugHitboxes() {
+		if (opt("hitboxes")) return true;
+		return PlayLayer::shouldDrawDebugHitboxes();
+	}
+
+	void postUpdate(float dt) {
+		PlayLayer::postUpdate(dt);
+
+		if (opt("hitboxes")) {
+			if (!m_debugDrawNode) return;
+			if (!m_isDebugDrawEnabled) {
+				m_isDebugDrawEnabled = true;
+				m_fields->forcedDebug = true;
+			}
+			m_debugDrawNode->setVisible(true);
+		} else if (m_fields->forcedDebug) {
+			m_fields->forcedDebug = false;
+			m_isDebugDrawEnabled = false;
+			if (m_debugDrawNode) {
+				m_debugDrawNode->clear();
+				m_debugDrawNode->setVisible(false);
+			}
+			if (m_debugDrawNode2) m_debugDrawNode2->clear();
+		}
+	}
 };
 
-// Menu button in the pause menu (the bubble is hidden inside a level).
+// Menu button in the pause menu (the bubble is hidden inside a level) + Confirm exit.
 class $modify(VortexPauseLayer, PauseLayer) {
 	void customSetup() {
 		PauseLayer::customSetup();
@@ -802,5 +951,18 @@ class $modify(VortexPauseLayer, PauseLayer) {
 
 	void onVortex(CCObject*) {
 		CheatMenuPopup::create()->show();
+	}
+
+	void onQuit(CCObject* sender) {
+		if (!opt("confirm-exit")) {
+			PauseLayer::onQuit(sender);
+			return;
+		}
+		createQuickPopup(
+			"Quit level?", "Do you really want to leave this level?", "Stay", "Quit",
+			[this, sender](FLAlertLayer*, bool btn2) {
+				if (btn2) PauseLayer::onQuit(sender);
+			}
+		);
 	}
 };
