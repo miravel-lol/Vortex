@@ -5,6 +5,10 @@
 
 using namespace geode::prelude;
 
+// ---------------------------------------------------------------
+// Cheat state
+// ---------------------------------------------------------------
+
 static const float SPEEDS[] = {0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 3.0f};
 static const int SPEED_COUNT = sizeof(SPEEDS) / sizeof(SPEEDS[0]);
 
@@ -29,49 +33,248 @@ $on_mod(Loaded) {
 	CCDirector::get()->getScheduler()->setTimeScale(getSpeed());
 }
 
+// ---------------------------------------------------------------
+// Menu style: palette and helpers
+// ---------------------------------------------------------------
+
+static const int PALETTE_COUNT = 10;
+static const ccColor3B PALETTE[PALETTE_COUNT] = {
+	{139, 92, 246},   // purple
+	{34, 211, 238},   // cyan
+	{244, 114, 182},  // pink
+	{59, 130, 246},   // blue
+	{34, 197, 94},    // green
+	{250, 204, 21},   // yellow
+	{249, 115, 22},   // orange
+	{239, 68, 68},    // red
+	{11, 6, 32},      // night
+	{255, 255, 255}   // white
+};
+
+static int colorIndex(int slot) {
+	int v = Mod::get()->getSavedValue<int>(slot == 1 ? "ui-c1" : "ui-c2", slot == 1 ? 0 : 1);
+	if (v < 0) v = 0;
+	if (v >= PALETTE_COUNT) v = PALETTE_COUNT - 1;
+	return v;
+}
+
+static bool isAnimated() {
+	return Mod::get()->getSavedValue<bool>("ui-anim", true);
+}
+
+static ccColor3B lerpColor(ccColor3B a, ccColor3B b, float t) {
+	if (t < 0.f) t = 0.f;
+	if (t > 1.f) t = 1.f;
+	return ccColor3B{
+		static_cast<GLubyte>(a.r + (b.r - a.r) * t),
+		static_cast<GLubyte>(a.g + (b.g - a.g) * t),
+		static_cast<GLubyte>(a.b + (b.b - a.b) * t)
+	};
+}
+
+static const int TAB_COUNT = 4;
+static const char* TAB_NAMES[TAB_COUNT] = {"Cheats", "Utilities", "Visual", "Settings"};
+static const float TAB_X[TAB_COUNT] = {-126.f, -42.f, 42.f, 126.f};
+static const float ROW_Y[2] = {36.f, 6.f};
+
+static float swatchX(int i) {
+	return -75.f + 22.f * static_cast<float>(i);
+}
+
+// ---------------------------------------------------------------
+// The menu popup
+// ---------------------------------------------------------------
+
 class CheatMenuPopup : public Popup {
 protected:
+	static constexpr float W = 340.f;
+	static constexpr float H = 250.f;
+
+	CCLayerGradient* m_gradA = nullptr;
+	CCLayerGradient* m_gradB = nullptr;
+	CCLayerColor* m_dim = nullptr;
+	CCLayerColor* m_underline = nullptr;
+	CCNode* m_tabs[TAB_COUNT] = {};
+	CCLabelBMFont* m_tabLabels[TAB_COUNT] = {};
+	CCLayerColor* m_markers[2] = {};
 	CCLabelBMFont* m_speedLabel = nullptr;
+	float m_time = 0.f;
 
 	bool init() {
-		if (!Popup::init(280.f, 220.f)) return false;
+		if (!Popup::init(W, H)) return false;
 
 		this->setID("vortex-popup"_spr);
 		this->setTitle("Vortex");
+
+		this->buildBackground();
+		this->buildTabBar();
+		this->buildCheatsTab();
+		this->buildPlaceholderTab(1, "Utilities: coming soon");
+		this->buildPlaceholderTab(2, "Visual: coming soon");
+		this->buildSettingsTab();
+
+		this->selectTab(0);
+		this->refreshMarkers();
+		this->applyBackground();
+		this->scheduleUpdate();
+		return true;
+	}
+
+	// ----- background -----
+
+	void buildBackground() {
+		float inset = 8.f;
+		CCSize inner(W - inset * 2.f, H - inset * 2.f);
+
+		m_mainLayer->reorderChild(m_bgSprite, -2);
+
+		m_gradA = CCLayerGradient::create(ccc4(139, 92, 246, 255), ccc4(34, 211, 238, 255));
+		m_gradA->setContentSize(inner);
+		m_gradA->setPosition(ccp(inset, inset));
+		m_mainLayer->addChild(m_gradA, -1);
+
+		m_gradB = CCLayerGradient::create(ccc4(34, 211, 238, 160), ccc4(139, 92, 246, 160));
+		m_gradB->setContentSize(inner);
+		m_gradB->setPosition(ccp(inset, inset));
+		m_mainLayer->addChild(m_gradB, -1);
+
+		m_dim = CCLayerColor::create(ccc4(0, 0, 0, 70), inner.width, inner.height);
+		m_dim->setPosition(ccp(inset, inset));
+		m_mainLayer->addChild(m_dim, -1);
+	}
+
+	void applyBackground() {
+		ccColor3B c1 = PALETTE[colorIndex(1)];
+		ccColor3B c2 = PALETTE[colorIndex(2)];
+
+		if (!isAnimated()) {
+			m_gradA->setStartColor(c1);
+			m_gradA->setEndColor(c2);
+			m_gradA->setStartOpacity(255);
+			m_gradA->setEndOpacity(255);
+			m_gradA->setVector(ccp(0.f, -1.f));
+			m_gradB->setVisible(false);
+			return;
+		}
+
+		float t = m_time;
+		float s = 0.5f + 0.5f * std::sin(t * 0.9f);
+
+		m_gradA->setStartColor(lerpColor(c1, c2, s));
+		m_gradA->setEndColor(lerpColor(c2, c1, s));
+		m_gradA->setStartOpacity(255);
+		m_gradA->setEndOpacity(255);
+		m_gradA->setVector(ccp(std::cos(t * 0.45f), std::sin(t * 0.45f)));
+
+		float a = -t * 0.3f + 1.0f;
+		GLubyte op = static_cast<GLubyte>(110.f + 60.f * std::sin(t * 1.3f));
+		m_gradB->setVisible(true);
+		m_gradB->setStartColor(c2);
+		m_gradB->setEndColor(c1);
+		m_gradB->setStartOpacity(op);
+		m_gradB->setEndOpacity(op);
+		m_gradB->setVector(ccp(std::cos(a), std::sin(a)));
+	}
+
+	void update(float dt) override {
+		// Keep the animation speed steady even when speedhack is on.
+		float scale = CCDirector::get()->getScheduler()->getTimeScale();
+		if (scale > 0.01f) dt /= scale;
+		m_time += dt;
+		this->applyBackground();
+	}
+
+	// ----- tabs -----
+
+	CCNode* makeTab(int index, CCMenu*& menuOut) {
+		auto node = CCNode::create();
+		node->setContentSize(CCSize(W, H));
+		node->setAnchorPoint(ccp(0.5f, 0.5f));
+		node->ignoreAnchorPointForPosition(false);
+		node->setPosition(ccp(W / 2.f, H / 2.f));
+
+		auto menu = CCMenu::create();
+		menu->setContentSize(CCSize(W, H));
+		menu->setAnchorPoint(ccp(0.5f, 0.5f));
+		menu->ignoreAnchorPointForPosition(false);
+		menu->setPosition(ccp(W / 2.f, H / 2.f));
+		node->addChild(menu, 2);
+
+		m_mainLayer->addChild(node, 1);
+		m_tabs[index] = node;
+		menuOut = menu;
+		return node;
+	}
+
+	CCLabelBMFont* addLabel(CCNode* parent, const char* text, CCPoint off, float scale, bool left) {
+		auto label = CCLabelBMFont::create(text, "bigFont.fnt");
+		label->setScale(scale);
+		if (left) label->setAnchorPoint(ccp(0.f, 0.5f));
+		parent->addChildAtPosition(label, Anchor::Center, off);
+		return label;
+	}
+
+	void buildTabBar() {
+		for (int i = 0; i < TAB_COUNT; i++) {
+			auto label = CCLabelBMFont::create(TAB_NAMES[i], "bigFont.fnt");
+			label->setScale(0.4f);
+			m_tabLabels[i] = label;
+
+			auto btn = CCMenuItemSpriteExtra::create(
+				label, this, menu_selector(CheatMenuPopup::onTab)
+			);
+			btn->setTag(i);
+			m_buttonMenu->addChildAtPosition(btn, Anchor::Center, ccp(TAB_X[i], 80.f));
+		}
+
+		m_underline = CCLayerColor::create(ccc4(255, 255, 255, 230), 56.f, 2.f);
+		m_underline->ignoreAnchorPointForPosition(false);
+		m_underline->setAnchorPoint(ccp(0.5f, 0.5f));
+		m_underline->setPosition(ccp(W / 2.f + TAB_X[0], H / 2.f + 66.f));
+		m_mainLayer->addChild(m_underline, 1);
+	}
+
+	void selectTab(int i) {
+		for (int k = 0; k < TAB_COUNT; k++) {
+			m_tabs[k]->setVisible(k == i);
+			m_tabLabels[k]->setColor(k == i ? ccColor3B{255, 255, 255} : ccColor3B{190, 190, 210});
+		}
+		m_underline->setPositionX(W / 2.f + TAB_X[i]);
+	}
+
+	void onTab(CCObject* sender) {
+		this->selectTab(static_cast<CCNode*>(sender)->getTag());
+	}
+
+	// ----- tab: Cheats -----
+
+	void buildCheatsTab() {
+		CCMenu* menu = nullptr;
+		auto node = this->makeTab(0, menu);
 
 		auto noclipToggle = CCMenuItemToggler::createWithStandardSprites(
 			this, menu_selector(CheatMenuPopup::onNoclip), 0.7f
 		);
 		noclipToggle->toggle(isNoclip());
-		m_buttonMenu->addChildAtPosition(noclipToggle, Anchor::Center, ccp(-80, 30));
+		menu->addChildAtPosition(noclipToggle, Anchor::Center, ccp(-80.f, 30.f));
+		this->addLabel(node, "Noclip", ccp(-55.f, 30.f), 0.55f, true);
 
-		auto noclipLabel = CCLabelBMFont::create("Noclip", "bigFont.fnt");
-		noclipLabel->setScale(0.55f);
-		noclipLabel->setAnchorPoint(ccp(0, 0.5f));
-		m_mainLayer->addChildAtPosition(noclipLabel, Anchor::Center, ccp(-55, 30));
+		this->addLabel(node, "Speed", ccp(0.f, -5.f), 0.55f, false);
 
-		auto speedTitle = CCLabelBMFont::create("Speed", "bigFont.fnt");
-		speedTitle->setScale(0.55f);
-		m_mainLayer->addChildAtPosition(speedTitle, Anchor::Center, ccp(0, -10));
-
-		auto minusSpr = ButtonSprite::create("-");
 		auto minusBtn = CCMenuItemSpriteExtra::create(
-			minusSpr, this, menu_selector(CheatMenuPopup::onSpeedDown)
+			ButtonSprite::create("-"), this, menu_selector(CheatMenuPopup::onSpeedDown)
 		);
-		m_buttonMenu->addChildAtPosition(minusBtn, Anchor::Center, ccp(-70, -40));
+		menu->addChildAtPosition(minusBtn, Anchor::Center, ccp(-70.f, -35.f));
 
-		auto plusSpr = ButtonSprite::create("+");
 		auto plusBtn = CCMenuItemSpriteExtra::create(
-			plusSpr, this, menu_selector(CheatMenuPopup::onSpeedUp)
+			ButtonSprite::create("+"), this, menu_selector(CheatMenuPopup::onSpeedUp)
 		);
-		m_buttonMenu->addChildAtPosition(plusBtn, Anchor::Center, ccp(70, -40));
+		menu->addChildAtPosition(plusBtn, Anchor::Center, ccp(70.f, -35.f));
 
 		m_speedLabel = CCLabelBMFont::create("1.00x", "goldFont.fnt");
 		m_speedLabel->setScale(0.8f);
-		m_mainLayer->addChildAtPosition(m_speedLabel, Anchor::Center, ccp(0, -40));
+		node->addChildAtPosition(m_speedLabel, Anchor::Center, ccp(0.f, -35.f));
 		this->refreshSpeedLabel();
-
-		return true;
 	}
 
 	void refreshSpeedLabel() {
@@ -109,6 +312,79 @@ protected:
 		this->refreshSpeedLabel();
 	}
 
+	// ----- tabs: Utilities / Visual (placeholders) -----
+
+	void buildPlaceholderTab(int index, const char* text) {
+		CCMenu* menu = nullptr;
+		auto node = this->makeTab(index, menu);
+		this->addLabel(node, text, ccp(0.f, 0.f), 0.5f, false);
+	}
+
+	// ----- tab: Settings -----
+
+	void buildSettingsTab() {
+		CCMenu* menu = nullptr;
+		auto node = this->makeTab(3, menu);
+
+		this->addLabel(node, "Color 1", ccp(-150.f, ROW_Y[0]), 0.45f, true);
+		this->addLabel(node, "Color 2", ccp(-150.f, ROW_Y[1]), 0.45f, true);
+
+		for (int k = 0; k < 2; k++) {
+			auto marker = CCLayerColor::create(ccc4(255, 255, 255, 255), 26.f, 26.f);
+			marker->ignoreAnchorPointForPosition(false);
+			marker->setAnchorPoint(ccp(0.5f, 0.5f));
+			node->addChild(marker, 1);
+			m_markers[k] = marker;
+		}
+
+		for (int i = 0; i < PALETTE_COUNT; i++) {
+			for (int k = 0; k < 2; k++) {
+				auto sw = CCLayerColor::create(
+					ccc4(PALETTE[i].r, PALETTE[i].g, PALETTE[i].b, 255), 20.f, 20.f
+				);
+				sw->ignoreAnchorPointForPosition(false);
+				auto btn = CCMenuItemSpriteExtra::create(
+					sw, this,
+					k == 0 ? menu_selector(CheatMenuPopup::onPickColor1)
+					       : menu_selector(CheatMenuPopup::onPickColor2)
+				);
+				btn->setTag(i);
+				menu->addChildAtPosition(btn, Anchor::Center, ccp(swatchX(i), ROW_Y[k]));
+			}
+		}
+
+		auto animToggle = CCMenuItemToggler::createWithStandardSprites(
+			this, menu_selector(CheatMenuPopup::onAnimToggle), 0.7f
+		);
+		animToggle->toggle(isAnimated());
+		menu->addChildAtPosition(animToggle, Anchor::Center, ccp(-90.f, -30.f));
+		this->addLabel(node, "Animated", ccp(-65.f, -30.f), 0.55f, true);
+
+		this->addLabel(node, "Off = static gradient", ccp(0.f, -65.f), 0.35f, false);
+	}
+
+	void refreshMarkers() {
+		int idx[2] = {colorIndex(1), colorIndex(2)};
+		for (int k = 0; k < 2; k++) {
+			m_markers[k]->setPosition(ccp(W / 2.f + swatchX(idx[k]), H / 2.f + ROW_Y[k]));
+		}
+	}
+
+	void onPickColor1(CCObject* sender) {
+		Mod::get()->setSavedValue<int>("ui-c1", static_cast<CCNode*>(sender)->getTag());
+		this->refreshMarkers();
+	}
+
+	void onPickColor2(CCObject* sender) {
+		Mod::get()->setSavedValue<int>("ui-c2", static_cast<CCNode*>(sender)->getTag());
+		this->refreshMarkers();
+	}
+
+	void onAnimToggle(CCObject* sender) {
+		auto toggler = static_cast<CCMenuItemToggler*>(sender);
+		Mod::get()->setSavedValue<bool>("ui-anim", !toggler->isToggled());
+	}
+
 public:
 	static CheatMenuPopup* create() {
 		auto ret = new CheatMenuPopup();
@@ -120,6 +396,10 @@ public:
 		return nullptr;
 	}
 };
+
+// ---------------------------------------------------------------
+// Draggable bubble: tap = open menu, drag = move
+// ---------------------------------------------------------------
 
 class VortexBubble : public CCLayer {
 protected:
