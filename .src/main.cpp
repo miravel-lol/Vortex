@@ -71,7 +71,7 @@ $on_mod(Loaded) {
 // ---------------------------------------------------------------
 
 static const float PI_F = 3.14159265f;
-static const char* VORTEX_VERSION = "v0.5.0";
+static const char* VORTEX_VERSION = "v0.5.1";
 
 static const int PALETTE_COUNT = 10;
 static const ccColor3B PALETTE[PALETTE_COUNT] = {
@@ -154,6 +154,8 @@ static float swatchX(int i) {
 
 class SpringButton : public CCMenuItem {
 protected:
+	static constexpr float MIN_GROW_TIME = 0.14f;
+
 	CCNode* m_visual = nullptr;
 	float m_s = 1.f;
 	float m_vs = 0.f;
@@ -163,6 +165,8 @@ protected:
 	float m_tx = 0.f;
 	float m_grow = 1.14f;
 	float m_acc = 0.f;
+	float m_held = 0.f;   // seconds since the press started
+	bool m_releasing = false;
 	bool m_raised = false;
 	static inline SpringButton* s_pressed = nullptr;
 
@@ -208,6 +212,8 @@ public:
 		CCMenuItem::selected();
 		s_pressed = this;
 		m_ts = m_grow;
+		m_held = 0.f;
+		m_releasing = false;
 		if (!m_raised) {
 			m_raised = true;
 			this->setZOrder(20);
@@ -217,7 +223,7 @@ public:
 	void unselected() override {
 		CCMenuItem::unselected();
 		if (s_pressed == this) s_pressed = nullptr;
-		m_ts = 1.f;
+		m_releasing = true;
 		m_tx = 0.f;
 	}
 
@@ -234,13 +240,19 @@ public:
 		float scale = CCDirector::get()->getScheduler()->getTimeScale();
 		if (scale > 0.01f) dt /= scale;
 
+		m_held += dt;
+		if (m_releasing && m_held >= MIN_GROW_TIME) {
+			m_releasing = false;
+			m_ts = 1.f;
+		}
+
 		const float STEP = 1.f / 60.f;
 		m_acc += dt;
 		int n = 0;
 		while (m_acc >= STEP && n < 8) {
-			m_vs += (m_ts - m_s) * 0.18f - m_vs * 0.24f;
+			m_vs += (m_ts - m_s) * 0.09f - m_vs * 0.17f;
 			m_s += m_vs;
-			m_vx += (m_tx - m_x) * 0.18f - m_vx * 0.26f;
+			m_vx += (m_tx - m_x) * 0.12f - m_vx * 0.22f;
 			m_x += m_vx;
 			m_acc -= STEP;
 			n++;
@@ -249,7 +261,7 @@ public:
 
 		this->applyTransform();
 
-		if (m_raised && s_pressed != this && std::abs(m_s - 1.f) < 0.01f && std::abs(m_vs) < 0.01f) {
+		if (m_raised && s_pressed != this && !m_releasing && std::abs(m_s - 1.f) < 0.01f && std::abs(m_vs) < 0.01f) {
 			m_raised = false;
 			this->setZOrder(0);
 		}
@@ -310,6 +322,7 @@ protected:
 	CCMenu* m_springMenu = nullptr;
 	CCNode* m_tabs[TAB_COUNT] = {};
 	CCLabelBMFont* m_tabLabels[TAB_COUNT] = {};
+	CCDrawNode* m_tabBg[TAB_COUNT] = {};
 	CCDrawNode* m_selector = nullptr;
 	CCDrawNode* m_markers[2] = {};
 	CCDrawNode* m_noclipTrack = nullptr;
@@ -528,13 +541,6 @@ protected:
 	}
 
 	void buildTabBar() {
-		// resting pills
-		for (int i = 0; i < TAB_COUNT; i++) {
-			auto pill = makeRoundedNode(TAB_W, TAB_H, 10.f, ccc4f(0.f, 0.f, 0.f, 0.30f), 0.6f, whiteA(0.20f));
-			pill->setPosition(ccp(TAB_CX - TAB_W / 2.f, TAB_Y[i] - TAB_H / 2.f));
-			m_mainLayer->addChild(pill, -1);
-		}
-
 		// the sliding highlight
 		m_selector = makeRoundedNode(TAB_W, TAB_H, 10.f, ccc4f(0.80f, 0.74f, 1.f, 1.f), 0.f, NO_BORDER);
 		m_mainLayer->addChild(m_selector, -1);
@@ -546,10 +552,11 @@ protected:
 			node->setAnchorPoint(ccp(0.5f, 0.5f));
 			node->ignoreAnchorPointForPosition(false);
 
-			// thin light edge that grows together with the label when pressed
-			node->addChild(makeRoundedNode(
-				TAB_W, TAB_H, 10.f, ccc4f(0.f, 0.f, 0.f, 0.f), 0.6f, whiteA(0.35f)
-			));
+			// resting pill; hidden on the selected tab, where the highlight shows instead
+			m_tabBg[i] = makeRoundedNode(
+				TAB_W, TAB_H, 10.f, ccc4f(0.f, 0.f, 0.f, 0.30f), 0.6f, whiteA(0.30f)
+			);
+			node->addChild(m_tabBg[i]);
 
 			auto label = CCLabelBMFont::create(TAB_NAMES[i], "chatFont.fnt");
 			label->setScale(0.72f);
@@ -570,6 +577,7 @@ protected:
 	void selectTab(int i, bool animate) {
 		for (int k = 0; k < TAB_COUNT; k++) {
 			m_tabs[k]->setVisible(k == i);
+			m_tabBg[k]->setVisible(k != i);
 			m_tabLabels[k]->setColor(k == i ? ccColor3B{36, 20, 86} : ccColor3B{240, 236, 255});
 		}
 		CCPoint target = ccp(TAB_CX - TAB_W / 2.f, TAB_Y[i] - TAB_H / 2.f);
