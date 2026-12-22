@@ -1,0 +1,417 @@
+#include <Geode/Geode.hpp>
+#include <Geode/modify/GJBaseGameLayer.hpp>
+#include <Geode/modify/PlayLayer.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+
+#include "macro.hpp"
+
+using namespace geode::prelude;
+
+namespace {
+	// ---------------------------------------------------------------
+	// State
+	// ---------------------------------------------------------------
+
+	struct Input {
+		int frame;     // physics step, 240 per second
+		int button;    // 1 jump, 2 left, 3 right
+		bool player1;
+		bool down;
+	};
+
+	enum class Mode { Idle, Recording, Playing };
+
+	constexpr int TPS = 240;
+	constexpr int GAME_VERSION = 22091;
+
+	Mode s_mode = Mode::Idle;
+	std::vector<Input> s_inputs;
+	std::string s_levelName = "macro";
+	int s_levelID = 0;
+
+	bool s_live = false;          // the current attempt started from the beginning
+	bool s_clearPending = false;  // old recording is dropped at the first new click
+	bool s_injecting = false;     // the bot itself is pressing a button
+	bool s_used = false;
+	bool s_inStep = false;
+	int s_stepFrame = 0;
+	size_t s_next = 0;            // next input to play
+
+	int currentFrame(GJBaseGameLayer* layer) {
+		return static_cast<int>(std::llround(layer->m_gameState.m_levelTime * TPS));
+	}
+
+	bool isPlayLayer(GJBaseGameLayer* layer) {
+		auto play = PlayLayer::get();
+		return play && static_cast<GJBaseGameLayer*>(play) == layer;
+	}
+
+	size_t firstAtOrAfter(int frame) {
+		size_t i = 0;
+		while (i < s_inputs.size() && s_inputs[i].frame < frame) i++;
+		return i;
+	}
+
+	void releaseAll(GJBaseGameLayer* layer) {
+		s_injecting = true;
+		for (int button = 1; button <= 3; button++) {
+			layer->handleButton(false, button, true);
+			layer->handleButton(false, button, false);
+		}
+		s_injecting = false;
+	}
+
+	// ---------------------------------------------------------------
+	// The .vrtx format
+	//
+	//   "VRTX", u8 version, u8 flags
+	//   varint game version, varint steps per second
+	//   string author, varint level id, string level name
+	//   varint count, then per input one varint:
+	//       (steps since previous input << 4) | (button << 2) | (player2 << 1) | down
+	//   u32 CRC32 of everything above
+	// ---------------------------------------------------------------
+
+	using Bytes = std::vector<uint8_t>;
+
+	uint32_t crc32(uint8_t const* data, size_t size) {
+		uint32_t crc = 0xFFFFFFFFu;
+		for (size_t i = 0; i < size; i++) {
+			crc ^= data[i];
+			for (int k = 0; k < 8; k++) {
+				crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+			}
+		}
+		return ~crc;
+	}
+
+	void writeVar(Bytes& out, uint64_t value) {
+		while (value >= 0x80) {
+			out.push_back(static_cast<uint8_t>(value | 0x80));
+			value >>= 7;
+		}
+		out.push_back(static_cast<uint8_t>(value));
+	}
+
+	void writeString(Bytes& out, std::string const& text) {
+		writeVar(out, text.size());
+		out.insert(out.end(), text.begin(), text.end());
+	}
+
+	struct Reader {
+		Bytes const& data;
+		size_t pos;
+		size_t end;
+		bool ok = true;
+
+		uint8_t byte() {
+			if (pos >= end) {
+				ok = false;
+				return 0;
+			}
+			return data[pos++];
+		}
+
+		uint64_t var() {
+			uint64_t value = 0;
+			for (int shift = 0; shift < 64; shift += 7) {
+				uint8_t b = this->byte();
+				value |= static_cast<uint64_t>(b & 0x7F) << shift;
+				if (!(b & 0x80)) return value;
+			}
+			ok = false;
+			return 0;
+		}
+
+		std::string string() {
+			uint64_t size = this->var();
+			if (!ok || size > end - pos) {
+				ok = false;
+				return "";
+			}
+			std::string text(data.begin() + pos, data.begin() + pos + size);
+			pos += size;
+			return text;
+		}
+	};
+
+	Bytes encode() {
+		Bytes out = {'V', 'R', 'T', 'X', 1, 0};
+		writeVar(out, GAME_VERSION);
+		writeVar(out, TPS);
+		writeString(out, "Vortex");
+		writeVar(out, static_cast<uint64_t>(std::max(s_levelID, 0)));
+		writeString(out, s_levelName);
+		writeVar(out, s_inputs.size());
+
+		int previous = 0;
+		for (auto const& in : s_inputs) {
+			uint64_t value = static_cast<uint64_t>(std::max(in.frame - previous, 0)) << 4;
+			value |= static_cast<uint64_t>(in.button & 3) << 2;
+			value |= (in.player1 ? 0u : 1u) << 1;
+			value |= in.down ? 1u : 0u;
+			writeVar(out, value);
+			previous = in.frame;
+		}
+
+		uint32_t crc = crc32(out.data(), out.size());
+		for (int i = 0; i < 4; i++) out.push_back(static_cast<uint8_t>(crc >> (i * 8)));
+		return out;
+	}
+
+	bool decode(Bytes const& data) {
+		if (data.size() < 10) return false;
+		if (!(data[0] == 'V' && data[1] == 'R' && data[2] == 'T' && data[3] == 'X')) return false;
+		if (data[4] != 1) return false;
+
+		size_t body = data.size() - 4;
+		uint32_t stored = 0;
+		for (int i = 0; i < 4; i++) stored |= static_cast<uint32_t>(data[body + i]) << (i * 8);
+		if (stored != crc32(data.data(), body)) return false;
+
+		Reader r{data, 6, body};
+		r.var();  // game version
+		r.var();  // steps per second
+		r.string();  // author
+		int levelID = static_cast<int>(r.var());
+		std::string levelName = r.string();
+		uint64_t count = r.var();
+		if (!r.ok || count > body) return false;
+
+		std::vector<Input> inputs;
+		int frame = 0;
+		for (uint64_t i = 0; i < count; i++) {
+			uint64_t value = r.var();
+			if (!r.ok) return false;
+			frame += static_cast<int>(value >> 4);
+			inputs.push_back({
+				frame,
+				static_cast<int>((value >> 2) & 3),
+				((value >> 1) & 1) == 0,
+				(value & 1) != 0
+			});
+		}
+
+		s_inputs = std::move(inputs);
+		s_levelID = levelID;
+		s_levelName = levelName;
+		return true;
+	}
+
+	std::filesystem::path folder() {
+		return std::filesystem::path(Mod::get()->getSaveDir()) / "replays";
+	}
+
+	std::string safeName(std::string const& name) {
+		std::string out;
+		for (char c : name) {
+			bool keep = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+				(c >= '0' && c <= '9') || c == ' ' || c == '-' || c == '_';
+			if (keep) out.push_back(c);
+		}
+		return out.empty() ? "macro" : out;
+	}
+}
+
+// ---------------------------------------------------------------
+// Public functions
+// ---------------------------------------------------------------
+
+namespace macro {
+	bool isRecording() {
+		return s_mode == Mode::Recording;
+	}
+
+	bool isPlaying() {
+		return s_mode == Mode::Playing;
+	}
+
+	bool usedThisAttempt() {
+		return s_used;
+	}
+
+	void setRecording(bool on) {
+		if (!on) {
+			if (s_mode == Mode::Recording) s_mode = Mode::Idle;
+			return;
+		}
+		s_mode = Mode::Recording;
+		s_live = false;
+		s_clearPending = true;
+	}
+
+	bool setPlaying(bool on) {
+		if (!on) {
+			if (s_mode == Mode::Playing) {
+				s_mode = Mode::Idle;
+				if (auto play = PlayLayer::get()) releaseAll(play);
+			}
+			return true;
+		}
+		if (s_inputs.empty()) return false;
+		s_mode = Mode::Playing;
+		s_live = false;
+		return true;
+	}
+
+	std::string status() {
+		size_t count = s_inputs.size();
+		if (s_mode == Mode::Recording) {
+			if (!s_live) return "Restart the level to begin";
+			return fmt::format("Recording: {} inputs", s_clearPending ? size_t(0) : count);
+		}
+		if (s_mode == Mode::Playing) {
+			if (!s_live) return "Restart the level to begin";
+			return fmt::format("Playing: {} / {}", s_next, count);
+		}
+		if (count == 0) return "No macro yet";
+		return fmt::format("Ready: {} inputs", count);
+	}
+
+	std::string save() {
+		if (s_inputs.empty()) return "Nothing to save";
+
+		std::error_code ec;
+		auto dir = folder();
+		std::filesystem::create_directories(dir, ec);
+
+		std::string base = safeName(s_levelName);
+		std::string name = base;
+		for (int i = 2; std::filesystem::exists(dir / (name + ".vrtx"), ec); i++) {
+			name = fmt::format("{}_{}", base, i);
+		}
+
+		std::ofstream file(dir / (name + ".vrtx"), std::ios::binary);
+		auto data = encode();
+		file.write(reinterpret_cast<char const*>(data.data()), static_cast<std::streamsize>(data.size()));
+		file.close();
+		if (!file) return "Could not save the macro";
+		return fmt::format("Saved: {}.vrtx", name);
+	}
+
+	std::string load(std::string const& name) {
+		std::ifstream file(folder() / (name + ".vrtx"), std::ios::binary);
+		if (!file) return "Could not open the macro";
+
+		Bytes data((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+		s_mode = Mode::Idle;
+		if (!decode(data)) return "The file is damaged";
+		s_clearPending = false;
+		return fmt::format("Loaded: {} inputs", s_inputs.size());
+	}
+
+	std::vector<std::string> list() {
+		std::vector<std::string> names;
+		std::error_code ec;
+		std::filesystem::directory_iterator it(folder(), ec), end;
+		while (!ec && it != end) {
+			if (it->path().extension() == ".vrtx") {
+				names.push_back(it->path().stem().string());
+			}
+			it.increment(ec);
+		}
+		std::sort(names.begin(), names.end());
+		return names;
+	}
+
+	void onLevelComplete() {
+		if (s_mode == Mode::Recording && s_live) {
+			s_mode = Mode::Idle;
+			Notification::create("Macro recorded. Save it in the menu", NotificationIcon::Success)->show();
+		}
+		s_live = false;
+	}
+}
+
+// ---------------------------------------------------------------
+// Game hooks
+// ---------------------------------------------------------------
+
+class $modify(MacroBaseLayer, GJBaseGameLayer) {
+	void handleButton(bool down, int button, bool isPlayer1) {
+		if (s_live && isPlayLayer(this)) {
+			// the player's own clicks are ignored while the bot plays
+			if (s_mode == Mode::Playing && !s_injecting) return;
+
+			if (s_mode == Mode::Recording) {
+				if (s_clearPending) {
+					s_inputs.clear();
+					s_clearPending = false;
+				}
+				int frame = s_inStep ? s_stepFrame : currentFrame(this);
+				s_inputs.push_back({frame, button, isPlayer1, down});
+			}
+		}
+		GJBaseGameLayer::handleButton(down, button, isPlayer1);
+	}
+
+	void processCommands(float dt, bool isHalfTick, bool isLastTick) {
+		if (!isPlayLayer(this)) {
+			GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
+			return;
+		}
+
+		// record and playback use the same step number
+		s_stepFrame = currentFrame(this);
+
+		if (s_live && s_mode == Mode::Playing) {
+			while (s_next < s_inputs.size() && s_inputs[s_next].frame <= s_stepFrame) {
+				Input in = s_inputs[s_next++];
+				s_injecting = true;
+				this->handleButton(in.down, in.button, in.player1);
+				s_injecting = false;
+				s_used = true;
+			}
+		}
+
+		s_inStep = true;
+		GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
+		s_inStep = false;
+	}
+};
+
+class $modify(MacroPlayLayer, PlayLayer) {
+	bool init(GJGameLevel* level, bool dontCreateObjects) {
+		s_live = false;
+		s_used = false;
+		s_inStep = false;
+		return PlayLayer::init(level, dontCreateObjects);
+	}
+
+	void resetLevel() {
+		PlayLayer::resetLevel();
+
+		s_used = false;
+		if (s_mode == Mode::Idle) return;
+
+		int frame = currentFrame(this);
+		if (frame <= 1) {
+			// a fresh attempt
+			s_live = true;
+			if (s_mode == Mode::Recording) {
+				s_clearPending = true;
+				if (m_level) {
+					s_levelName = std::string(m_level->m_levelName);
+					s_levelID = m_level->m_levelID.value();
+				}
+			} else {
+				releaseAll(this);
+				s_next = 0;
+			}
+		} else if (s_live) {
+			// back to a practice checkpoint: forget what happened after it
+			if (s_mode == Mode::Recording) {
+				if (!s_clearPending) s_inputs.resize(firstAtOrAfter(frame));
+			} else {
+				releaseAll(this);
+				s_next = firstAtOrAfter(frame);
+			}
+		}
+	}
+};

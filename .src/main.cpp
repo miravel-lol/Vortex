@@ -3,6 +3,9 @@
 #include <Geode/modify/CCDirector.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PauseLayer.hpp>
+#include <Geode/modify/HardStreak.hpp>
+
+#include "macro.hpp"
 
 using namespace geode::prelude;
 
@@ -24,7 +27,8 @@ static float getSpeed() {
 static bool opt(const char* name);
 
 static bool anyCheatActive() {
-	return isNoclip() || getSpeed() != 1.f || opt("autoclick");
+	return isNoclip() || getSpeed() != 1.f || opt("autoclick") ||
+		macro::isPlaying() || macro::usedThisAttempt();
 }
 
 static void applySpeed(float speed) {
@@ -50,6 +54,16 @@ static int cpsIndex() {
 	return v;
 }
 
+// Wave trail: 0 normal, 1 solid, 2 off
+static const int WAVE_COUNT = 3;
+static const char* WAVE_NAMES[WAVE_COUNT] = {"Normal", "Solid", "Off"};
+
+static int waveMode() {
+	int v = Mod::get()->getSavedValue<int>("wave-mode", 0);
+	if (v < 0 || v >= WAVE_COUNT) v = 0;
+	return v;
+}
+
 static double nowSeconds() {
 	return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
@@ -71,7 +85,7 @@ $on_mod(Loaded) {
 // ---------------------------------------------------------------
 
 static const float PI_F = 3.14159265f;
-static const char* VORTEX_VERSION = "v0.5.1";
+static const char* VORTEX_VERSION = "v0.6.0";
 
 static const int PALETTE_COUNT = 10;
 static const ccColor3B PALETTE[PALETTE_COUNT] = {
@@ -140,9 +154,9 @@ static ccColor4F whiteA(float a) {
 	return ccc4f(a, a, a, a);
 }
 
-static const int TAB_COUNT = 4;
-static const char* TAB_NAMES[TAB_COUNT] = {"Cheats", "Utilities", "Visual", "Settings"};
-static const float TAB_Y[TAB_COUNT] = {186.f, 150.f, 114.f, 78.f};
+static const int TAB_COUNT = 5;
+static const char* TAB_NAMES[TAB_COUNT] = {"Cheats", "Utilities", "Visual", "Macro", "Settings"};
+static const float TAB_Y[TAB_COUNT] = {186.f, 150.f, 114.f, 78.f, 42.f};
 
 static float swatchX(int i) {
 	return -52.f + 22.f * static_cast<float>(i);
@@ -333,6 +347,15 @@ protected:
 	CCDrawNode* m_togKnob[TOGGLE_COUNT] = {};
 	CCLabelBMFont* m_speedLabel = nullptr;
 	CCLabelBMFont* m_cpsLabel = nullptr;
+	CCLabelBMFont* m_waveLabel = nullptr;
+	CCLabelBMFont* m_macroStatus = nullptr;
+	CCLabelBMFont* m_macroName = nullptr;
+	CCDrawNode* m_recTrack = nullptr;
+	CCDrawNode* m_recKnob = nullptr;
+	CCDrawNode* m_playTrack = nullptr;
+	CCDrawNode* m_playKnob = nullptr;
+	std::vector<std::string> m_macros;
+	int m_macroIndex = 0;
 	float m_time = 0.f;
 
 	bool init() {
@@ -347,6 +370,7 @@ protected:
 		this->buildCheatsTab();
 		this->buildUtilitiesTab();
 		this->buildVisualTab();
+		this->buildMacroTab();
 		this->buildSettingsTab();
 
 		this->selectTab(0, false);
@@ -451,6 +475,7 @@ protected:
 		if (scale > 0.01f) dt /= scale;
 		m_time += dt;
 		this->applyBackground();
+		if (m_macroStatus) m_macroStatus->setString(macro::status().c_str());
 	}
 
 	// menu for the tab and close buttons (they animate like the rest)
@@ -636,17 +661,17 @@ protected:
 		}
 	}
 
-	CCMenuItem* makeSmallButton(const char* text, SEL_MenuHandler cb) {
+	CCMenuItem* makeSmallButton(const char* text, SEL_MenuHandler cb, float width = 26.f, float textScale = 0.7f) {
 		auto node = CCNode::create();
-		node->setContentSize(CCSize(26.f, 22.f));
+		node->setContentSize(CCSize(width, 22.f));
 		node->setAnchorPoint(ccp(0.5f, 0.5f));
 		node->ignoreAnchorPointForPosition(false);
 
-		node->addChild(makeRoundedNode(26.f, 22.f, 8.f, whiteA(0.18f), 0.6f, whiteA(0.45f)));
+		node->addChild(makeRoundedNode(width, 22.f, 8.f, whiteA(0.18f), 0.6f, whiteA(0.45f)));
 
 		auto label = CCLabelBMFont::create(text, "bigFont.fnt");
-		label->setScale(0.7f);
-		label->setPosition(ccp(13.f, 11.f));
+		label->setScale(textScale);
+		label->setPosition(ccp(width / 2.f, 11.f));
 		node->addChild(label, 1);
 
 		return SpringButton::create(node, this, cb, 1.18f);
@@ -785,6 +810,7 @@ protected:
 		this->addToggleRow(node, menu, rowY(0), 2, "FPS counter", "Show frames per second");
 		this->addToggleRow(node, menu, rowY(1), 3, "Confirm exit", "Ask before leaving a level");
 		this->addToggleRow(node, menu, rowY(2), 6, "Quick respawn", "Restart instantly after death");
+		this->addToggleRow(node, menu, rowY(3), 5, "Hide testmode text", "Hide the Testmode label");
 	}
 
 	// ----- tab: Visual -----
@@ -796,14 +822,150 @@ protected:
 		this->addToggleRow(node, menu, rowY(0), 0, "Hide attempts", "Hide the attempt counter");
 		this->addToggleRow(node, menu, rowY(1), 1, "Show hitboxes", "Draw player and object hitboxes");
 		this->addToggleRow(node, menu, rowY(2), 4, "No death markers", "Hide markers of past deaths");
-		this->addToggleRow(node, menu, rowY(3), 5, "Hide testmode text", "Hide the Testmode label");
+
+		float c4 = rowY(3);
+		this->addCard(node, c4);
+		this->addText(node, "Wave trail", ccp(-58.f, c4 + 8.f), 0.72f, true);
+		this->addText(node, "Normal, solid or off", ccp(-58.f, c4 - 8.f), 0.5f, true, 150);
+
+		auto prev = this->makeSmallButton("<", menu_selector(CheatMenuPopup::onWavePrev));
+		menu->addChildAtPosition(prev, Anchor::Center, ccp(CX + 32.f, c4));
+
+		m_waveLabel = CCLabelBMFont::create("Normal", "goldFont.fnt");
+		m_waveLabel->setScale(0.42f);
+		node->addChildAtPosition(m_waveLabel, Anchor::Center, ccp(CX + 67.f, c4));
+
+		auto next = this->makeSmallButton(">", menu_selector(CheatMenuPopup::onWaveNext));
+		menu->addChildAtPosition(next, Anchor::Center, ccp(CX + 102.f, c4));
+		this->refreshWaveLabel();
+	}
+
+	void refreshWaveLabel() {
+		m_waveLabel->setString(WAVE_NAMES[waveMode()]);
+	}
+
+	void changeWave(int step) {
+		Mod::get()->setSavedValue<int>("wave-mode", (waveMode() + step + WAVE_COUNT) % WAVE_COUNT);
+		this->refreshWaveLabel();
+	}
+
+	void onWavePrev(CCObject*) {
+		this->changeWave(-1);
+	}
+
+	void onWaveNext(CCObject*) {
+		this->changeWave(1);
+	}
+
+	// ----- tab: Macro -----
+
+	void buildMacroTab() {
+		CCMenu* menu = nullptr;
+		auto node = this->makeTab(3, menu);
+
+		float r1 = rowY(0);
+		this->addCard(node, r1);
+		this->addText(node, "Record", ccp(-58.f, r1 + 8.f), 0.72f, true);
+		m_macroStatus = this->addText(node, "", ccp(-58.f, r1 - 8.f), 0.5f, true, 170);
+		m_macroStatus->setString(macro::status().c_str());
+		auto rec = this->makeSwitch(
+			macro::isRecording(), menu_selector(CheatMenuPopup::onRecord), &m_recTrack, &m_recKnob
+		);
+		menu->addChildAtPosition(rec, Anchor::Center, ccp(CX + 95.f, r1));
+
+		float r2 = rowY(1);
+		this->addCard(node, r2);
+		this->addText(node, "Play", ccp(-58.f, r2 + 8.f), 0.72f, true);
+		this->addText(node, "Replay the current macro", ccp(-58.f, r2 - 8.f), 0.5f, true, 150);
+		auto play = this->makeSwitch(
+			macro::isPlaying(), menu_selector(CheatMenuPopup::onPlayMacro), &m_playTrack, &m_playKnob
+		);
+		menu->addChildAtPosition(play, Anchor::Center, ccp(CX + 95.f, r2));
+
+		float r3 = rowY(2);
+		this->addCard(node, r3);
+		this->addText(node, "Save", ccp(-58.f, r3 + 8.f), 0.72f, true);
+		this->addText(node, "Vortex format (.vrtx)", ccp(-58.f, r3 - 8.f), 0.5f, true, 150);
+		auto saveBtn = this->makeSmallButton("Save", menu_selector(CheatMenuPopup::onSaveMacro), 52.f, 0.45f);
+		menu->addChildAtPosition(saveBtn, Anchor::Center, ccp(CX + 89.f, r3));
+
+		float r4 = rowY(3);
+		this->addCard(node, r4);
+		this->addText(node, "Load", ccp(-58.f, r4 + 8.f), 0.72f, true);
+		m_macroName = this->addText(node, "", ccp(-58.f, r4 - 8.f), 0.5f, true, 170);
+		auto prev = this->makeSmallButton("<", menu_selector(CheatMenuPopup::onMacroPrev));
+		menu->addChildAtPosition(prev, Anchor::Center, ccp(CX + 36.f, r4));
+		auto next = this->makeSmallButton(">", menu_selector(CheatMenuPopup::onMacroNext));
+		menu->addChildAtPosition(next, Anchor::Center, ccp(CX + 66.f, r4));
+		auto loadBtn = this->makeSmallButton("Load", menu_selector(CheatMenuPopup::onLoadMacro), 34.f, 0.36f);
+		menu->addChildAtPosition(loadBtn, Anchor::Center, ccp(CX + 100.f, r4));
+
+		m_macros = macro::list();
+		this->refreshMacroName();
+	}
+
+	void refreshMacroName() {
+		int count = static_cast<int>(m_macros.size());
+		if (count == 0) {
+			m_macroName->setString("No saved macros");
+		} else {
+			m_macroIndex = (m_macroIndex % count + count) % count;
+			m_macroName->setString(
+				fmt::format("{}/{} {}", m_macroIndex + 1, count, m_macros[m_macroIndex]).c_str()
+			);
+		}
+		m_macroName->limitWidth(130.f, 0.5f, 0.2f);
+	}
+
+	void refreshMacroSwitches() {
+		this->setSwitch(m_recTrack, m_recKnob, macro::isRecording(), true);
+		this->setSwitch(m_playTrack, m_playKnob, macro::isPlaying(), true);
+		m_macroStatus->setString(macro::status().c_str());
+	}
+
+	void notify(std::string const& text) {
+		Notification::create(text, NotificationIcon::Info)->show();
+	}
+
+	void onRecord(CCObject*) {
+		macro::setRecording(!macro::isRecording());
+		this->refreshMacroSwitches();
+	}
+
+	void onPlayMacro(CCObject*) {
+		if (!macro::setPlaying(!macro::isPlaying())) {
+			this->notify("Record or load a macro first");
+		}
+		this->refreshMacroSwitches();
+	}
+
+	void onSaveMacro(CCObject*) {
+		this->notify(macro::save());
+		m_macros = macro::list();
+		this->refreshMacroName();
+	}
+
+	void onMacroPrev(CCObject*) {
+		m_macroIndex--;
+		this->refreshMacroName();
+	}
+
+	void onMacroNext(CCObject*) {
+		m_macroIndex++;
+		this->refreshMacroName();
+	}
+
+	void onLoadMacro(CCObject*) {
+		if (m_macros.empty()) return;
+		this->notify(macro::load(m_macros[m_macroIndex]));
+		this->refreshMacroSwitches();
 	}
 
 	// ----- tab: Settings -----
 
 	void buildSettingsTab() {
 		CCMenu* menu = nullptr;
-		auto node = this->makeTab(3, menu);
+		auto node = this->makeTab(4, menu);
 
 		float rowCy[2] = {rowY(0), rowY(1)};
 		const char* rowName[2] = {"Color 1", "Color 2"};
@@ -1134,6 +1296,7 @@ class $modify(CheatPlayLayer, PlayLayer) {
 	}
 
 	void levelComplete() {
+		macro::onLevelComplete();
 		bool safe = Mod::get()->getSettingValue<bool>("safe-mode");
 		if (safe && anyCheatActive()) {
 			Notification::create(
@@ -1206,7 +1369,7 @@ class $modify(CheatPlayLayer, PlayLayer) {
 	}
 
 	void runAutoclick(float dt) {
-		bool on = opt("autoclick") && m_player1 && !m_player1->m_isDead && !m_isPaused;
+		bool on = opt("autoclick") && !macro::isPlaying() && m_player1 && !m_player1->m_isDead && !m_isPaused;
 
 		if (!on) {
 			if (m_fields->clickDown) {
@@ -1237,6 +1400,20 @@ class $modify(CheatPlayLayer, PlayLayer) {
 	void setClick(bool down) {
 		this->handleButton(down, 1, true);
 		if (m_gameState.m_isDualMode) this->handleButton(down, 1, false);
+	}
+};
+
+// Wave trail: solid or hidden
+class $modify(VortexStreak, HardStreak) {
+	void updateStroke(float dt) {
+		int mode = waveMode();
+		if (mode == 1) {
+			// normal blending instead of the see-through glow
+			m_isSolid = true;
+			this->setBlendFunc(ccBlendFunc{GL_ONE, GL_ONE_MINUS_SRC_ALPHA});
+		}
+		HardStreak::updateStroke(dt);
+		if (mode == 2) this->clear();
 	}
 };
 
