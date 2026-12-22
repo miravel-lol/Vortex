@@ -1,4 +1,5 @@
 #include <Geode/Geode.hpp>
+#include <chrono>
 #include <Geode/modify/CCDirector.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PauseLayer.hpp>
@@ -20,8 +21,10 @@ static float getSpeed() {
 	return Mod::get()->getSavedValue<float>("speed", 1.f);
 }
 
+static bool opt(const char* name);
+
 static bool anyCheatActive() {
-	return isNoclip() || getSpeed() != 1.f;
+	return isNoclip() || getSpeed() != 1.f || opt("autoclick");
 }
 
 static void applySpeed(float speed) {
@@ -30,8 +33,26 @@ static void applySpeed(float speed) {
 }
 
 // Simple on/off options of the Visual and Utilities tabs.
-static const int TOGGLE_COUNT = 4;
-static const char* TOGGLE_NAMES[TOGGLE_COUNT] = {"hide-attempts", "hitboxes", "fps", "confirm-exit"};
+static const int TOGGLE_COUNT = 8;
+static const char* TOGGLE_NAMES[TOGGLE_COUNT] = {
+	"hide-attempts", "hitboxes", "fps", "confirm-exit",
+	"no-markers", "hide-testmode", "quick-respawn", "autoclick"
+};
+
+// Autoclick rates (clicks per second)
+static const int CPS_VALUES[] = {1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 30};
+static const int CPS_COUNT = sizeof(CPS_VALUES) / sizeof(CPS_VALUES[0]);
+
+static int cpsIndex() {
+	int v = Mod::get()->getSavedValue<int>("cps-idx", 4);
+	if (v < 0) v = 0;
+	if (v >= CPS_COUNT) v = CPS_COUNT - 1;
+	return v;
+}
+
+static double nowSeconds() {
+	return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 static bool opt(const char* name) {
 	return Mod::get()->getSavedValue<bool>(fmt::format("opt-{}", name), false);
@@ -50,7 +71,7 @@ $on_mod(Loaded) {
 // ---------------------------------------------------------------
 
 static const float PI_F = 3.14159265f;
-static const char* VORTEX_VERSION = "v0.3.0";
+static const char* VORTEX_VERSION = "v0.4.0";
 
 static const int PALETTE_COUNT = 10;
 static const ccColor3B PALETTE[PALETTE_COUNT] = {
@@ -141,7 +162,11 @@ protected:
 	static constexpr float CX = 55.f;    // content area center (offset from window center)
 	static constexpr float CY = -13.f;
 	static constexpr float CARD_W = 246.f;
-	static constexpr float CARD_H = 44.f;
+	static constexpr float CARD_H = 40.f;
+
+	static float rowY(int i) {
+		return CY + 70.f - 46.f * static_cast<float>(i);
+	}
 
 	CCLayerGradient* m_gradA = nullptr;
 	CCLayerGradient* m_gradB = nullptr;
@@ -156,6 +181,7 @@ protected:
 	CCDrawNode* m_togTrack[TOGGLE_COUNT] = {};
 	CCDrawNode* m_togKnob[TOGGLE_COUNT] = {};
 	CCLabelBMFont* m_speedLabel = nullptr;
+	CCLabelBMFont* m_cpsLabel = nullptr;
 	float m_time = 0.f;
 
 	bool init() {
@@ -491,8 +517,8 @@ protected:
 		CCMenu* menu = nullptr;
 		auto node = this->makeTab(0, menu);
 
-		float c1 = CY + 68.f;
-		float c2 = CY + 16.f;
+		float c1 = rowY(0);
+		float c2 = rowY(1);
 
 		this->addCard(node, c1);
 		this->addText(node, "Noclip", ccp(-58.f, c1 + 8.f), 0.72f, true);
@@ -517,8 +543,39 @@ protected:
 		menu->addChildAtPosition(plusBtn, Anchor::Center, ccp(CX + 102.f, c2));
 		this->refreshSpeedLabel();
 
-		this->addText(node, "Safe mode: completions are not saved", ccp(CX, CY - 62.f), 0.5f, false, 120);
-		this->addText(node, "while any cheat is on (see mod settings)", ccp(CX, CY - 76.f), 0.5f, false, 120);
+		this->addToggleRow(node, menu, rowY(2), 7, "Autoclick", "Click automatically in a level");
+
+		float c4 = rowY(3);
+		this->addCard(node, c4);
+		this->addText(node, "Click rate", ccp(-58.f, c4 + 8.f), 0.72f, true);
+		this->addText(node, "Clicks per second", ccp(-58.f, c4 - 8.f), 0.5f, true, 150);
+
+		auto cpsMinus = this->makeSmallButton("-", menu_selector(CheatMenuPopup::onCpsDown));
+		menu->addChildAtPosition(cpsMinus, Anchor::Center, ccp(CX + 32.f, c4));
+
+		m_cpsLabel = CCLabelBMFont::create("5", "goldFont.fnt");
+		m_cpsLabel->setScale(0.5f);
+		node->addChildAtPosition(m_cpsLabel, Anchor::Center, ccp(CX + 67.f, c4));
+
+		auto cpsPlus = this->makeSmallButton("+", menu_selector(CheatMenuPopup::onCpsUp));
+		menu->addChildAtPosition(cpsPlus, Anchor::Center, ccp(CX + 102.f, c4));
+		this->refreshCpsLabel();
+	}
+
+	void refreshCpsLabel() {
+		m_cpsLabel->setString(fmt::format("{}", CPS_VALUES[cpsIndex()]).c_str());
+	}
+
+	void onCpsDown(CCObject*) {
+		int i = cpsIndex();
+		if (i > 0) Mod::get()->setSavedValue<int>("cps-idx", i - 1);
+		this->refreshCpsLabel();
+	}
+
+	void onCpsUp(CCObject*) {
+		int i = cpsIndex();
+		if (i < CPS_COUNT - 1) Mod::get()->setSavedValue<int>("cps-idx", i + 1);
+		this->refreshCpsLabel();
 	}
 
 	void refreshSpeedLabel() {
@@ -563,8 +620,9 @@ protected:
 		CCMenu* menu = nullptr;
 		auto node = this->makeTab(1, menu);
 
-		this->addToggleRow(node, menu, CY + 68.f, 2, "FPS counter", "Show frames per second");
-		this->addToggleRow(node, menu, CY + 16.f, 3, "Confirm exit", "Ask before leaving a level");
+		this->addToggleRow(node, menu, rowY(0), 2, "FPS counter", "Show frames per second");
+		this->addToggleRow(node, menu, rowY(1), 3, "Confirm exit", "Ask before leaving a level");
+		this->addToggleRow(node, menu, rowY(2), 6, "Quick respawn", "Restart instantly after death");
 	}
 
 	// ----- tab: Visual -----
@@ -573,8 +631,10 @@ protected:
 		CCMenu* menu = nullptr;
 		auto node = this->makeTab(2, menu);
 
-		this->addToggleRow(node, menu, CY + 68.f, 0, "Hide attempts", "Hide the attempt counter");
-		this->addToggleRow(node, menu, CY + 16.f, 1, "Show hitboxes", "Draw player and object hitboxes");
+		this->addToggleRow(node, menu, rowY(0), 0, "Hide attempts", "Hide the attempt counter");
+		this->addToggleRow(node, menu, rowY(1), 1, "Show hitboxes", "Draw player and object hitboxes");
+		this->addToggleRow(node, menu, rowY(2), 4, "No death markers", "Hide markers of past deaths");
+		this->addToggleRow(node, menu, rowY(3), 5, "Hide testmode text", "Hide the Testmode label");
 	}
 
 	// ----- tab: Settings -----
@@ -583,7 +643,7 @@ protected:
 		CCMenu* menu = nullptr;
 		auto node = this->makeTab(3, menu);
 
-		float rowCy[2] = {CY + 68.f, CY + 16.f};
+		float rowCy[2] = {rowY(0), rowY(1)};
 		const char* rowName[2] = {"Color 1", "Color 2"};
 
 		for (int k = 0; k < 2; k++) {
@@ -616,7 +676,7 @@ protected:
 			}
 		}
 
-		float c3 = CY - 36.f;
+		float c3 = rowY(2);
 		this->addCard(node, c3);
 		this->addText(node, "Animated", ccp(-58.f, c3 + 8.f), 0.72f, true);
 		this->addText(node, "Off = static gradient", ccp(-58.f, c3 - 8.f), 0.5f, true, 150);
@@ -625,12 +685,11 @@ protected:
 		);
 		menu->addChildAtPosition(animSwitch, Anchor::Center, ccp(CX + 95.f, c3));
 
-		this->addText(node, "Drag the bubble to move it", ccp(CX, CY - 80.f), 0.5f, false, 110);
+		this->addText(node, "Drag the bubble to move it", ccp(CX, CY - 88.f), 0.5f, false, 110);
 	}
 
 	float markerRowY(int k) {
-		float rowCy[2] = {CY + 68.f, CY + 16.f};
-		return rowCy[k] - 8.f;
+		return rowY(k) - 8.f;
 	}
 
 	void refreshMarkers() {
@@ -866,12 +925,49 @@ class $modify(VortexDirector, CCDirector) {
 class $modify(CheatPlayLayer, PlayLayer) {
 	struct Fields {
 		bool forcedDebug = false;
+		bool hidMarkers = false;
+		// quick respawn
+		bool respawnQueued = false;
+		bool ourReset = false;
+		double suppressUntil = 0.0;
+		// autoclick
+		bool clickDown = false;
+		float clickPhase = 0.f;
 	};
 
 	void destroyPlayer(PlayerObject* player, GameObject* object) {
 		if (object == m_anticheatSpike || !isNoclip()) {
 			PlayLayer::destroyPlayer(player, object);
+
+			// Quick respawn: restart right after death instead of waiting
+			if (object != m_anticheatSpike && opt("quick-respawn") && !m_fields->respawnQueued) {
+				bool dead = (m_player1 && m_player1->m_isDead) || (m_player2 && m_player2->m_isDead);
+				if (dead) {
+					m_fields->respawnQueued = true;
+					this->runAction(CCSequence::create(
+						CCDelayTime::create(0.f),
+						CCCallFunc::create(this, callfunc_selector(CheatPlayLayer::instantReset)),
+						nullptr
+					));
+				}
+			}
 		}
+	}
+
+	void instantReset() {
+		m_fields->respawnQueued = false;
+		m_fields->ourReset = true;
+		this->delayedResetLevel();
+		m_fields->ourReset = false;
+		m_fields->suppressUntil = nowSeconds() + 1.5;
+	}
+
+	// The game's own delayed restart arrives later; skip it if we already restarted.
+	void delayedResetLevel() {
+		if (!m_fields->ourReset && opt("quick-respawn") && nowSeconds() < m_fields->suppressUntil) {
+			return;
+		}
+		PlayLayer::delayedResetLevel();
 	}
 
 	void levelComplete() {
@@ -895,6 +991,14 @@ class $modify(CheatPlayLayer, PlayLayer) {
 		}
 	}
 
+	// Hide the Testmode label
+	void updateTestModeLabel() {
+		PlayLayer::updateTestModeLabel();
+		if (opt("hide-testmode") && m_statusLabel) {
+			m_statusLabel->setVisible(false);
+		}
+	}
+
 	// Show hitboxes
 	bool shouldDrawDebugHitboxes() {
 		if (opt("hitboxes")) return true;
@@ -904,13 +1008,15 @@ class $modify(CheatPlayLayer, PlayLayer) {
 	void postUpdate(float dt) {
 		PlayLayer::postUpdate(dt);
 
+		// hitboxes
 		if (opt("hitboxes")) {
-			if (!m_debugDrawNode) return;
-			if (!m_isDebugDrawEnabled) {
-				m_isDebugDrawEnabled = true;
-				m_fields->forcedDebug = true;
+			if (m_debugDrawNode) {
+				if (!m_isDebugDrawEnabled) {
+					m_isDebugDrawEnabled = true;
+					m_fields->forcedDebug = true;
+				}
+				m_debugDrawNode->setVisible(true);
 			}
-			m_debugDrawNode->setVisible(true);
 		} else if (m_fields->forcedDebug) {
 			m_fields->forcedDebug = false;
 			m_isDebugDrawEnabled = false;
@@ -920,6 +1026,54 @@ class $modify(CheatPlayLayer, PlayLayer) {
 			}
 			if (m_debugDrawNode2) m_debugDrawNode2->clear();
 		}
+
+		// death markers
+		if (opt("no-markers")) {
+			if (m_localDeathMarkerLayer) m_localDeathMarkerLayer->setVisible(false);
+			if (m_globalDeathMarkerLayer) m_globalDeathMarkerLayer->setVisible(false);
+			m_fields->hidMarkers = true;
+		} else if (m_fields->hidMarkers) {
+			m_fields->hidMarkers = false;
+			if (m_localDeathMarkerLayer) m_localDeathMarkerLayer->setVisible(true);
+			if (m_globalDeathMarkerLayer) m_globalDeathMarkerLayer->setVisible(true);
+		}
+
+		// autoclick
+		this->runAutoclick(dt);
+	}
+
+	void runAutoclick(float dt) {
+		bool on = opt("autoclick") && m_player1 && !m_player1->m_isDead && !m_isPaused;
+
+		if (!on) {
+			if (m_fields->clickDown) {
+				this->setClick(false);
+				m_fields->clickDown = false;
+			}
+			m_fields->clickPhase = 0.f;
+			return;
+		}
+
+		// speedhack scales dt, so undo it: the rate is clicks per real second
+		float scale = CCDirector::get()->getScheduler()->getTimeScale();
+		if (scale > 0.01f) dt /= scale;
+
+		float period = 1.f / static_cast<float>(CPS_VALUES[cpsIndex()]);
+		m_fields->clickPhase += dt;
+
+		if (!m_fields->clickDown && m_fields->clickPhase >= period) {
+			m_fields->clickPhase = 0.f;
+			m_fields->clickDown = true;
+			this->setClick(true);
+		} else if (m_fields->clickDown && m_fields->clickPhase >= period * 0.5f) {
+			m_fields->clickDown = false;
+			this->setClick(false);
+		}
+	}
+
+	void setClick(bool down) {
+		this->handleButton(down, 1, true);
+		if (m_gameState.m_isDualMode) this->handleButton(down, 1, false);
 	}
 };
 
