@@ -71,7 +71,7 @@ $on_mod(Loaded) {
 // ---------------------------------------------------------------
 
 static const float PI_F = 3.14159265f;
-static const char* VORTEX_VERSION = "v0.4.0";
+static const char* VORTEX_VERSION = "v0.5.0";
 
 static const int PALETTE_COUNT = 10;
 static const ccColor3B PALETTE[PALETTE_COUNT] = {
@@ -149,6 +149,143 @@ static float swatchX(int i) {
 }
 
 // ---------------------------------------------------------------
+// Spring button: grows under the finger, bounces back, leans towards the finger
+// ---------------------------------------------------------------
+
+class SpringButton : public CCMenuItem {
+protected:
+	CCNode* m_visual = nullptr;
+	float m_s = 1.f;
+	float m_vs = 0.f;
+	float m_ts = 1.f;
+	float m_x = 0.f;
+	float m_vx = 0.f;
+	float m_tx = 0.f;
+	float m_grow = 1.14f;
+	float m_acc = 0.f;
+	bool m_raised = false;
+	static inline SpringButton* s_pressed = nullptr;
+
+	bool setup(CCNode* visual, CCObject* target, SEL_MenuHandler cb, float grow) {
+		if (!CCMenuItem::initWithTarget(target, cb)) return false;
+
+		m_visual = visual;
+		m_grow = grow;
+
+		CCSize size = visual->getContentSize();
+		this->setContentSize(size);
+		this->setAnchorPoint(ccp(0.5f, 0.5f));
+		this->ignoreAnchorPointForPosition(false);
+
+		visual->setAnchorPoint(ccp(0.5f, 0.5f));
+		visual->ignoreAnchorPointForPosition(false);
+		visual->setPosition(ccp(size.width / 2.f, size.height / 2.f));
+		this->addChild(visual);
+
+		this->scheduleUpdate();
+		return true;
+	}
+
+	float maxShift() {
+		return std::min(6.f, this->getContentSize().width * 0.12f);
+	}
+
+	void applyTransform() {
+		CCSize size = this->getContentSize();
+		float shift = this->maxShift();
+		float k = shift > 0.f ? std::min(1.f, std::abs(m_x) / shift) : 0.f;
+		m_visual->setScaleX(m_s * (1.f + 0.05f * k));
+		m_visual->setScaleY(m_s * (1.f - 0.025f * k));
+		m_visual->setPosition(ccp(size.width / 2.f + m_x, size.height / 2.f));
+	}
+
+public:
+	static SpringButton* pressed() {
+		return s_pressed;
+	}
+
+	void selected() override {
+		CCMenuItem::selected();
+		s_pressed = this;
+		m_ts = m_grow;
+		if (!m_raised) {
+			m_raised = true;
+			this->setZOrder(20);
+		}
+	}
+
+	void unselected() override {
+		CCMenuItem::unselected();
+		if (s_pressed == this) s_pressed = nullptr;
+		m_ts = 1.f;
+		m_tx = 0.f;
+	}
+
+	// finger position in world coordinates while the button is held
+	void follow(CCPoint world) {
+		CCPoint local = this->convertToNodeSpace(world);
+		float w = this->getContentSize().width;
+		float dx = local.x - w / 2.f;
+		m_tx = this->maxShift() * std::tanh(dx / (w * 0.5f));
+	}
+
+	void update(float dt) override {
+		// speedhack scales dt, so undo it: the animation must not change speed
+		float scale = CCDirector::get()->getScheduler()->getTimeScale();
+		if (scale > 0.01f) dt /= scale;
+
+		const float STEP = 1.f / 60.f;
+		m_acc += dt;
+		int n = 0;
+		while (m_acc >= STEP && n < 8) {
+			m_vs += (m_ts - m_s) * 0.18f - m_vs * 0.24f;
+			m_s += m_vs;
+			m_vx += (m_tx - m_x) * 0.18f - m_vx * 0.26f;
+			m_x += m_vx;
+			m_acc -= STEP;
+			n++;
+		}
+		if (n == 8) m_acc = 0.f;
+
+		this->applyTransform();
+
+		if (m_raised && s_pressed != this && std::abs(m_s - 1.f) < 0.01f && std::abs(m_vs) < 0.01f) {
+			m_raised = false;
+			this->setZOrder(0);
+		}
+	}
+
+	static SpringButton* create(CCNode* visual, CCObject* target, SEL_MenuHandler cb, float grow = 1.14f) {
+		auto ret = new SpringButton();
+		if (ret->setup(visual, target, cb, grow)) {
+			ret->autorelease();
+			return ret;
+		}
+		delete ret;
+		return nullptr;
+	}
+};
+
+// A menu that tells the held spring button where the finger is.
+class SpringMenu : public CCMenu {
+public:
+	void ccTouchMoved(CCTouch* touch, CCEvent* event) override {
+		CCMenu::ccTouchMoved(touch, event);
+		if (auto b = SpringButton::pressed()) b->follow(touch->getLocation());
+	}
+
+	static SpringMenu* create() {
+		auto ret = new SpringMenu();
+		if (ret->init()) {
+			ret->autorelease();
+			return ret;
+		}
+		delete ret;
+		return nullptr;
+	}
+};
+
+// ---------------------------------------------------------------
 // The menu popup
 // ---------------------------------------------------------------
 
@@ -170,6 +307,7 @@ protected:
 
 	CCLayerGradient* m_gradA = nullptr;
 	CCLayerGradient* m_gradB = nullptr;
+	CCMenu* m_springMenu = nullptr;
 	CCNode* m_tabs[TAB_COUNT] = {};
 	CCLabelBMFont* m_tabLabels[TAB_COUNT] = {};
 	CCDrawNode* m_selector = nullptr;
@@ -190,6 +328,7 @@ protected:
 		this->setID("vortex-popup"_spr);
 
 		this->buildBackground();
+		this->buildSpringMenu();
 		this->buildHeader();
 		this->buildTabBar();
 		this->buildCheatsTab();
@@ -301,6 +440,16 @@ protected:
 		this->applyBackground();
 	}
 
+	// menu for the tab and close buttons (they animate like the rest)
+	void buildSpringMenu() {
+		m_springMenu = SpringMenu::create();
+		m_springMenu->setContentSize(CCSize(W, H));
+		m_springMenu->setAnchorPoint(ccp(0.5f, 0.5f));
+		m_springMenu->ignoreAnchorPointForPosition(false);
+		m_springMenu->setPosition(ccp(W / 2.f, H / 2.f));
+		m_mainLayer->addChild(m_springMenu, 5);
+	}
+
 	// ----- header -----
 
 	CCLabelBMFont* addText(CCNode* parent, const char* text, CCPoint off, float scale, bool left, GLubyte opacity = 255, const char* font = "chatFont.fnt") {
@@ -340,16 +489,16 @@ protected:
 		closeNode->setContentSize(CCSize(24.f, 24.f));
 		closeNode->setAnchorPoint(ccp(0.5f, 0.5f));
 		closeNode->ignoreAnchorPointForPosition(false);
-		closeNode->addChild(makeRoundedNode(24.f, 24.f, 8.f, whiteA(0.20f), 0.f, NO_BORDER));
+		closeNode->addChild(makeRoundedNode(24.f, 24.f, 8.f, whiteA(0.20f), 0.6f, whiteA(0.45f)));
 		auto x = CCLabelBMFont::create("x", "bigFont.fnt");
 		x->setScale(0.5f);
 		x->setPosition(ccp(12.f, 12.f));
 		closeNode->addChild(x, 1);
 
-		auto closeBtn = CCMenuItemSpriteExtra::create(
-			closeNode, this, menu_selector(CheatMenuPopup::onCloseBtn)
+		auto closeBtn = SpringButton::create(
+			closeNode, this, menu_selector(CheatMenuPopup::onCloseBtn), 1.18f
 		);
-		m_buttonMenu->addChildAtPosition(closeBtn, Anchor::Center, ccp(W / 2.f - 26.f, 231.f - H / 2.f));
+		m_springMenu->addChildAtPosition(closeBtn, Anchor::Center, ccp(W / 2.f - 26.f, 231.f - H / 2.f));
 	}
 
 	void onCloseBtn(CCObject* sender) {
@@ -365,7 +514,7 @@ protected:
 		node->ignoreAnchorPointForPosition(false);
 		node->setPosition(ccp(W / 2.f, H / 2.f));
 
-		auto menu = CCMenu::create();
+		auto menu = SpringMenu::create();
 		menu->setContentSize(CCSize(W, H));
 		menu->setAnchorPoint(ccp(0.5f, 0.5f));
 		menu->ignoreAnchorPointForPosition(false);
@@ -381,7 +530,7 @@ protected:
 	void buildTabBar() {
 		// resting pills
 		for (int i = 0; i < TAB_COUNT; i++) {
-			auto pill = makeRoundedNode(TAB_W, TAB_H, 10.f, ccc4f(0.f, 0.f, 0.f, 0.30f), 0.f, NO_BORDER);
+			auto pill = makeRoundedNode(TAB_W, TAB_H, 10.f, ccc4f(0.f, 0.f, 0.f, 0.30f), 0.6f, whiteA(0.20f));
 			pill->setPosition(ccp(TAB_CX - TAB_W / 2.f, TAB_Y[i] - TAB_H / 2.f));
 			m_mainLayer->addChild(pill, -1);
 		}
@@ -397,17 +546,22 @@ protected:
 			node->setAnchorPoint(ccp(0.5f, 0.5f));
 			node->ignoreAnchorPointForPosition(false);
 
+			// thin light edge that grows together with the label when pressed
+			node->addChild(makeRoundedNode(
+				TAB_W, TAB_H, 10.f, ccc4f(0.f, 0.f, 0.f, 0.f), 0.6f, whiteA(0.35f)
+			));
+
 			auto label = CCLabelBMFont::create(TAB_NAMES[i], "chatFont.fnt");
 			label->setScale(0.72f);
 			label->setPosition(ccp(TAB_W / 2.f, TAB_H / 2.f));
 			node->addChild(label, 1);
 			m_tabLabels[i] = label;
 
-			auto btn = CCMenuItemSpriteExtra::create(
-				node, this, menu_selector(CheatMenuPopup::onTab)
+			auto btn = SpringButton::create(
+				node, this, menu_selector(CheatMenuPopup::onTab), 1.1f
 			);
 			btn->setTag(i);
-			m_buttonMenu->addChildAtPosition(
+			m_springMenu->addChildAtPosition(
 				btn, Anchor::Center, ccp(TAB_CX - W / 2.f, TAB_Y[i] - H / 2.f)
 			);
 		}
@@ -434,12 +588,12 @@ protected:
 	// ----- reusable widgets -----
 
 	void addCard(CCNode* parent, float cy) {
-		auto card = makeRoundedNode(CARD_W, CARD_H, 9.f, ccc4f(0.f, 0.f, 0.f, 0.30f), 0.f, NO_BORDER);
+		auto card = makeRoundedNode(CARD_W, CARD_H, 9.f, ccc4f(0.f, 0.f, 0.f, 0.30f), 0.6f, whiteA(0.20f));
 		card->setPosition(ccp(W / 2.f + CX - CARD_W / 2.f, H / 2.f + cy - CARD_H / 2.f));
 		parent->addChild(card);
 	}
 
-	CCMenuItemSpriteExtra* makeSwitch(bool on, SEL_MenuHandler cb, CCDrawNode** trackOut, CCDrawNode** knobOut) {
+	CCMenuItem* makeSwitch(bool on, SEL_MenuHandler cb, CCDrawNode** trackOut, CCDrawNode** knobOut) {
 		auto node = CCNode::create();
 		node->setContentSize(CCSize(40.f, 20.f));
 		node->setAnchorPoint(ccp(0.5f, 0.5f));
@@ -455,14 +609,14 @@ protected:
 		*knobOut = knob;
 		this->setSwitch(track, knob, on, false);
 
-		return CCMenuItemSpriteExtra::create(node, this, cb);
+		return SpringButton::create(node, this, cb, 1.14f);
 	}
 
 	void setSwitch(CCDrawNode* track, CCDrawNode* knob, bool on, bool animate) {
 		track->clear();
 		auto pts = roundedRect(40.f, 20.f, 9.5f);
 		ccColor4F fill = on ? ccc4f(0.55f, 0.42f, 1.f, 1.f) : whiteA(0.16f);
-		track->drawPolygon(pts.data(), static_cast<unsigned int>(pts.size()), fill, 0.f, NO_BORDER);
+		track->drawPolygon(pts.data(), static_cast<unsigned int>(pts.size()), fill, 0.6f, whiteA(0.40f));
 
 		// knob center is at x = 10 (off) or 30 (on); the node origin is its corner
 		CCPoint target = ccp((on ? 30.f : 10.f) - 7.f, 3.f);
@@ -474,20 +628,20 @@ protected:
 		}
 	}
 
-	CCMenuItemSpriteExtra* makeSmallButton(const char* text, SEL_MenuHandler cb) {
+	CCMenuItem* makeSmallButton(const char* text, SEL_MenuHandler cb) {
 		auto node = CCNode::create();
 		node->setContentSize(CCSize(26.f, 22.f));
 		node->setAnchorPoint(ccp(0.5f, 0.5f));
 		node->ignoreAnchorPointForPosition(false);
 
-		node->addChild(makeRoundedNode(26.f, 22.f, 8.f, whiteA(0.18f), 0.f, NO_BORDER));
+		node->addChild(makeRoundedNode(26.f, 22.f, 8.f, whiteA(0.18f), 0.6f, whiteA(0.45f)));
 
 		auto label = CCLabelBMFont::create(text, "bigFont.fnt");
 		label->setScale(0.7f);
 		label->setPosition(ccp(13.f, 11.f));
 		node->addChild(label, 1);
 
-		return CCMenuItemSpriteExtra::create(node, this, cb);
+		return SpringButton::create(node, this, cb, 1.18f);
 	}
 
 	// A card with a title, a description and an on/off switch bound to TOGGLE_NAMES[index].
@@ -666,10 +820,11 @@ protected:
 					ccc4f(PALETTE[i].r / 255.f, PALETTE[i].g / 255.f, PALETTE[i].b / 255.f, 1.f),
 					0.f, NO_BORDER
 				));
-				auto btn = CCMenuItemSpriteExtra::create(
+				auto btn = SpringButton::create(
 					sw, this,
 					k == 0 ? menu_selector(CheatMenuPopup::onPickColor1)
-					       : menu_selector(CheatMenuPopup::onPickColor2)
+					       : menu_selector(CheatMenuPopup::onPickColor2),
+					1.2f
 				);
 				btn->setTag(i);
 				menu->addChildAtPosition(btn, Anchor::Center, ccp(swatchX(i), rowCy[k] - 8.f));
