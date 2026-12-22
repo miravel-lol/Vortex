@@ -957,9 +957,9 @@ class $modify(VortexPauseLayer, PauseLayer) {
 		CheatMenuPopup::create()->show();
 	}
 
-	void onQuit(CCObject* sender) {
+    void onQuit(CCObject* sender) {
+		// after the user confirmed, let every nested call through
 		if (m_fields->confirmed || !opt("confirm-exit")) {
-			m_fields->confirmed = false;
 			PauseLayer::onQuit(sender);
 			return;
 		}
@@ -973,5 +973,4 @@ class $modify(VortexPauseLayer, PauseLayer) {
 				self->onQuit(sender);
 			}
 		);
-	}
-};
+		}
