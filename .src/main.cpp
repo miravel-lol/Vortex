@@ -973,4 +973,5 @@ class $modify(VortexPauseLayer, PauseLayer) {
 				self->onQuit(sender);
 			}
 		);
-		}
+	}
+};
