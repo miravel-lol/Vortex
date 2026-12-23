@@ -315,13 +315,13 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
 // ---------------------------------------------------------------
 
 class $modify(TrajectoryBaseLayer, GJBaseGameLayer) {
-	void collisionCheckObjects(PlayerObject* player, gd::vector<GameObject*>* objects, int count, float dt) {
+	void collisionCheckObjects(PlayerObject* player, std::vector<GameObject*>* objects, int count, float dt) {
 		if (!s_simulating || player != s_ghost || !objects) {
 			GJBaseGameLayer::collisionCheckObjects(player, objects, count, dt);
 			return;
 		}
 
-		gd::vector<GameObject*> solid;
+		std::vector<GameObject*> solid;
 		std::vector<GameObject*> special;
 		int total = std::min(count, static_cast<int>(objects->size()));
 		for (int i = 0; i < total; i++) {
