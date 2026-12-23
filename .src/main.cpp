@@ -1,6 +1,10 @@
 #include <Geode/Geode.hpp>
+#include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <Geode/modify/CCDirector.hpp>
+#include <Geode/modify/CCScheduler.hpp>
+#include <Geode/ui/TextInput.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/HardStreak.hpp>
@@ -13,7 +17,10 @@ using namespace geode::prelude;
 // Cheat state and options
 // ---------------------------------------------------------------
 
-static const float SPEEDS[] = {0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 3.0f};
+static const float SPEED_MIN = 0.01f;
+static const float SPEED_MAX = 10.f;
+// steps of the - and + buttons; any other value can be typed in
+static const float SPEEDS[] = {0.01f, 0.1f, 0.25f, 0.5f, 0.75f, 1.f, 1.25f, 1.5f, 2.f, 3.f, 5.f, 10.f};
 static const int SPEED_COUNT = sizeof(SPEEDS) / sizeof(SPEEDS[0]);
 
 static bool isNoclip() {
@@ -21,7 +28,8 @@ static bool isNoclip() {
 }
 
 static float getSpeed() {
-	return Mod::get()->getSavedValue<float>("speed", 1.f);
+	float v = Mod::get()->getSavedValue<float>("speed", 1.f);
+	return std::clamp(v, SPEED_MIN, SPEED_MAX);
 }
 
 static bool opt(const char* name);
@@ -32,8 +40,16 @@ static bool anyCheatActive() {
 }
 
 static void applySpeed(float speed) {
-	Mod::get()->setSavedValue<float>("speed", speed);
-	CCDirector::get()->getScheduler()->setTimeScale(speed);
+	Mod::get()->setSavedValue<float>("speed", std::clamp(speed, SPEED_MIN, SPEED_MAX));
+}
+
+// speed that is really applied this frame (1 outside of gameplay)
+static float s_appliedSpeed = 1.f;
+
+// undoes the speedhack and time warp, for animations and counters that must run at normal speed
+static float realDt(float dt) {
+	float scale = CCDirector::get()->getScheduler()->getTimeScale() * s_appliedSpeed;
+	return scale > 0.0001f ? dt / scale : dt;
 }
 
 // Simple on/off options of the Visual and Utilities tabs.
@@ -76,16 +92,24 @@ static void setOpt(const char* name, bool value) {
 	Mod::get()->setSavedValue<bool>(fmt::format("opt-{}", name), value);
 }
 
-$on_mod(Loaded) {
-	CCDirector::get()->getScheduler()->setTimeScale(getSpeed());
-}
+// Speedhack. The game resets the scheduler's time scale when a level starts, so the
+// frame time itself is scaled instead. Only during gameplay: menus and the pause
+// screen keep normal speed, so the menu stays usable even at 0.01x.
+class $modify(VortexSpeed, CCScheduler) {
+	void update(float dt) {
+		auto play = PlayLayer::get();
+		bool inGame = play && !play->m_isPaused && !play->m_hasCompletedLevel;
+		s_appliedSpeed = inGame ? getSpeed() : 1.f;
+		CCScheduler::update(dt * s_appliedSpeed);
+	}
+};
 
 // ---------------------------------------------------------------
 // Menu style: palette and drawing helpers
 // ---------------------------------------------------------------
 
 static const float PI_F = 3.14159265f;
-static const char* VORTEX_VERSION = "v0.6.0";
+static const char* VORTEX_VERSION = "v0.7.0";
 
 static const int PALETTE_COUNT = 10;
 static const ccColor3B PALETTE[PALETTE_COUNT] = {
@@ -251,8 +275,7 @@ public:
 
 	void update(float dt) override {
 		// speedhack scales dt, so undo it: the animation must not change speed
-		float scale = CCDirector::get()->getScheduler()->getTimeScale();
-		if (scale > 0.01f) dt /= scale;
+		dt = realDt(dt);
 
 		m_held += dt;
 		if (m_releasing && m_held >= MIN_GROW_TIME) {
@@ -345,7 +368,7 @@ protected:
 	CCDrawNode* m_animKnob = nullptr;
 	CCDrawNode* m_togTrack[TOGGLE_COUNT] = {};
 	CCDrawNode* m_togKnob[TOGGLE_COUNT] = {};
-	CCLabelBMFont* m_speedLabel = nullptr;
+	TextInput* m_speedInput = nullptr;
 	CCLabelBMFont* m_cpsLabel = nullptr;
 	CCLabelBMFont* m_waveLabel = nullptr;
 	CCLabelBMFont* m_macroStatus = nullptr;
@@ -471,8 +494,7 @@ protected:
 
 	void update(float dt) override {
 		// Keep the animation speed steady even when speedhack is on.
-		float scale = CCDirector::get()->getScheduler()->getTimeScale();
-		if (scale > 0.01f) dt /= scale;
+		dt = realDt(dt);
 		m_time += dt;
 		this->applyBackground();
 		if (m_macroStatus) m_macroStatus->setString(macro::status().c_str());
@@ -717,18 +739,27 @@ protected:
 
 		this->addCard(node, c2);
 		this->addText(node, "Speed", ccp(-58.f, c2 + 8.f), 0.72f, true);
-		this->addText(node, "Game speed multiplier", ccp(-58.f, c2 - 8.f), 0.5f, true, 150);
+		this->addText(node, "0.01 - 10, tap to type", ccp(-58.f, c2 - 8.f), 0.5f, true, 150);
 
 		auto minusBtn = this->makeSmallButton("-", menu_selector(CheatMenuPopup::onSpeedDown));
 		menu->addChildAtPosition(minusBtn, Anchor::Center, ccp(CX + 32.f, c2));
 
-		m_speedLabel = CCLabelBMFont::create("1.00x", "goldFont.fnt");
-		m_speedLabel->setScale(0.5f);
-		node->addChildAtPosition(m_speedLabel, Anchor::Center, ccp(CX + 67.f, c2));
+		m_speedInput = TextInput::create(86.f, "1", "bigFont.fnt");
+		m_speedInput->setFilter("0123456789.,");
+		m_speedInput->setMaxCharCount(5);
+		m_speedInput->setScale(0.5f);
+		m_speedInput->setCallback([](std::string const& text) {
+			std::string value = text;
+			std::replace(value.begin(), value.end(), ',', '.');
+			float speed = std::strtof(value.c_str(), nullptr);
+			// ignore unfinished input such as "0."
+			if (speed > 0.f) applySpeed(speed);
+		});
+		node->addChildAtPosition(m_speedInput, Anchor::Center, ccp(CX + 67.f, c2));
 
 		auto plusBtn = this->makeSmallButton("+", menu_selector(CheatMenuPopup::onSpeedUp));
 		menu->addChildAtPosition(plusBtn, Anchor::Center, ccp(CX + 102.f, c2));
-		this->refreshSpeedLabel();
+		this->refreshSpeedInput();
 
 		this->addToggleRow(node, menu, rowY(2), 7, "Autoclick", "Click automatically in a level");
 
@@ -765,22 +796,8 @@ protected:
 		this->refreshCpsLabel();
 	}
 
-	void refreshSpeedLabel() {
-		m_speedLabel->setString(fmt::format("{:.2f}x", getSpeed()).c_str());
-	}
-
-	int currentSpeedIndex() {
-		float current = getSpeed();
-		int best = 3;
-		float bestDiff = 1000.f;
-		for (int i = 0; i < SPEED_COUNT; i++) {
-			float diff = std::abs(SPEEDS[i] - current);
-			if (diff < bestDiff) {
-				bestDiff = diff;
-				best = i;
-			}
-		}
-		return best;
+	void refreshSpeedInput() {
+		m_speedInput->setString(fmt::format("{:g}", getSpeed()));
 	}
 
 	void onNoclip(CCObject*) {
@@ -790,15 +807,25 @@ protected:
 	}
 
 	void onSpeedDown(CCObject*) {
-		int i = this->currentSpeedIndex();
-		if (i > 0) applySpeed(SPEEDS[i - 1]);
-		this->refreshSpeedLabel();
+		float current = getSpeed();
+		for (int i = SPEED_COUNT - 1; i >= 0; i--) {
+			if (SPEEDS[i] < current - 0.001f) {
+				applySpeed(SPEEDS[i]);
+				break;
+			}
+		}
+		this->refreshSpeedInput();
 	}
 
 	void onSpeedUp(CCObject*) {
-		int i = this->currentSpeedIndex();
-		if (i < SPEED_COUNT - 1) applySpeed(SPEEDS[i + 1]);
-		this->refreshSpeedLabel();
+		float current = getSpeed();
+		for (int i = 0; i < SPEED_COUNT; i++) {
+			if (SPEEDS[i] > current + 0.001f) {
+				applySpeed(SPEEDS[i]);
+				break;
+			}
+		}
+		this->refreshSpeedInput();
 	}
 
 	// ----- tab: Utilities -----
@@ -1192,8 +1219,7 @@ protected:
 		this->setVisible(opt("fps"));
 
 		// speedhack scales dt, so undo it to measure real frames
-		float scale = CCDirector::get()->getScheduler()->getTimeScale();
-		if (scale > 0.01f) dt /= scale;
+		dt = realDt(dt);
 
 		m_acc += dt;
 		m_frames++;
@@ -1381,8 +1407,7 @@ class $modify(CheatPlayLayer, PlayLayer) {
 		}
 
 		// speedhack scales dt, so undo it: the rate is clicks per real second
-		float scale = CCDirector::get()->getScheduler()->getTimeScale();
-		if (scale > 0.01f) dt /= scale;
+		dt = realDt(dt);
 
 		float period = 1.f / static_cast<float>(CPS_VALUES[cpsIndex()]);
 		m_fields->clickPhase += dt;
