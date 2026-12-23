@@ -1,4 +1,5 @@
 #include <Geode/Geode.hpp>
+#include <Geode/modify/CheckpointObject.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 
@@ -8,8 +9,10 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <memory>
 
 #include "macro.hpp"
+#include "state.hpp"
 
 using namespace geode::prelude;
 
@@ -39,6 +42,7 @@ namespace {
 	bool s_clearPending = false;  // old recording is dropped at the first new click
 	bool s_injecting = false;     // the bot itself is pressing a button
 	bool s_used = false;
+	bool s_resetting = false;     // inside the game's level restart
 	bool s_inStep = false;
 	int s_stepFrame = 0;
 	size_t s_next = 0;            // next input to play
@@ -65,6 +69,15 @@ namespace {
 			layer->handleButton(false, button, false);
 		}
 		s_injecting = false;
+	}
+
+	// is this button held according to the recorded inputs?
+	bool heldInMacro(int button, bool player1, size_t end) {
+		for (size_t i = end; i > 0; i--) {
+			auto const& in = s_inputs[i - 1];
+			if (in.button == button && in.player1 == player1) return in.down;
+		}
+		return false;
 	}
 
 	// ---------------------------------------------------------------
@@ -341,7 +354,8 @@ class $modify(MacroBaseLayer, GJBaseGameLayer) {
 			// the player's own clicks are ignored while the bot plays
 			if (s_mode == Mode::Playing && !s_injecting) return;
 
-			if (s_mode == Mode::Recording) {
+			// the bot's own releases and the game's clicks during a restart are not recorded
+			if (s_mode == Mode::Recording && !s_injecting && !s_resetting) {
 				if (s_clearPending) {
 					s_inputs.clear();
 					s_clearPending = false;
@@ -378,24 +392,59 @@ class $modify(MacroBaseLayer, GJBaseGameLayer) {
 	}
 };
 
+// What the game's own practice checkpoints forget about the players.
+class $modify(MacroCheckpoint, CheckpointObject) {
+	struct Fields {
+		std::unique_ptr<vortex::PlayerState> player1;
+		std::unique_ptr<vortex::PlayerState> player2;
+	};
+};
+
 class $modify(MacroPlayLayer, PlayLayer) {
 	bool init(GJGameLevel* level, bool dontCreateObjects) {
 		s_live = false;
 		s_used = false;
 		s_inStep = false;
+		s_resetting = false;
 		return PlayLayer::init(level, dontCreateObjects);
 	}
 
+	CheckpointObject* createCheckpoint() {
+		auto checkpoint = PlayLayer::createCheckpoint();
+		if (checkpoint && s_mode != Mode::Idle && m_player1 && m_player2) {
+			auto fields = static_cast<MacroCheckpoint*>(checkpoint)->m_fields.self();
+			fields->player1 = std::make_unique<vortex::PlayerState>();
+			fields->player2 = std::make_unique<vortex::PlayerState>();
+			vortex::saveState(*fields->player1, m_player1);
+			vortex::saveState(*fields->player2, m_player2);
+		}
+		return checkpoint;
+	}
+
+	void loadFromCheckpoint(CheckpointObject* checkpoint) {
+		PlayLayer::loadFromCheckpoint(checkpoint);
+		if (!checkpoint || s_mode == Mode::Idle || !m_player1 || !m_player2) return;
+		auto fields = static_cast<MacroCheckpoint*>(checkpoint)->m_fields.self();
+		if (fields->player1) vortex::loadState(m_player1, *fields->player1);
+		if (fields->player2) vortex::loadState(m_player2, *fields->player2);
+	}
+
 	void resetLevel() {
+		s_resetting = true;
 		PlayLayer::resetLevel();
+		s_resetting = false;
 
 		s_used = false;
 		if (s_mode == Mode::Idle) return;
+
+		// clicks that were still waiting belong to the old attempt
+		m_queuedButtons.clear();
 
 		int frame = currentFrame(this);
 		if (frame <= 1) {
 			// a fresh attempt
 			s_live = true;
+			releaseAll(this);
 			if (s_mode == Mode::Recording) {
 				s_clearPending = true;
 				if (m_level) {
@@ -404,16 +453,33 @@ class $modify(MacroPlayLayer, PlayLayer) {
 					s_levelID = m_level->m_levelID.value();
 				}
 			} else {
-				releaseAll(this);
 				s_next = 0;
 			}
 		} else if (s_live) {
 			// back to a practice checkpoint: forget what happened after it
 			if (s_mode == Mode::Recording) {
-				if (!s_clearPending) s_inputs.resize(firstAtOrAfter(frame));
+				if (!s_clearPending) {
+					s_inputs.resize(firstAtOrAfter(frame));
+					// every button starts released at a checkpoint, so write that down
+					for (int button = 1; button <= 3; button++) {
+						for (bool player1 : {true, false}) {
+							if (heldInMacro(button, player1, s_inputs.size())) {
+								s_inputs.push_back({frame, button, player1, false});
+							}
+						}
+					}
+				}
+				releaseAll(this);
 			} else {
 				releaseAll(this);
 				s_next = firstAtOrAfter(frame);
+				s_injecting = true;
+				for (int button = 1; button <= 3; button++) {
+					for (bool player1 : {true, false}) {
+						if (heldInMacro(button, player1, s_next)) this->handleButton(true, button, player1);
+					}
+				}
+				s_injecting = false;
 			}
 		}
 	}

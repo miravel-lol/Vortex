@@ -10,6 +10,7 @@
 #include <Geode/modify/HardStreak.hpp>
 
 #include "macro.hpp"
+#include "trajectory.hpp"
 
 using namespace geode::prelude;
 
@@ -36,7 +37,8 @@ static bool opt(const char* name);
 
 static bool anyCheatActive() {
 	return isNoclip() || getSpeed() != 1.f || opt("autoclick") ||
-		macro::isPlaying() || macro::usedThisAttempt();
+		macro::isPlaying() || macro::usedThisAttempt() ||
+		opt("trajectory") || trajectory::usedThisAttempt();
 }
 
 static void applySpeed(float speed) {
@@ -53,10 +55,10 @@ static float realDt(float dt) {
 }
 
 // Simple on/off options of the Visual and Utilities tabs.
-static const int TOGGLE_COUNT = 8;
+static const int TOGGLE_COUNT = 9;
 static const char* TOGGLE_NAMES[TOGGLE_COUNT] = {
 	"hide-attempts", "hitboxes", "fps", "confirm-exit",
-	"no-markers", "hide-testmode", "quick-respawn", "autoclick"
+	"no-markers", "hide-testmode", "quick-respawn", "autoclick", "trajectory"
 };
 
 // Autoclick rates (clicks per second)
@@ -109,7 +111,7 @@ class $modify(VortexSpeed, CCScheduler) {
 // ---------------------------------------------------------------
 
 static const float PI_F = 3.14159265f;
-static const char* VORTEX_VERSION = "v0.7.0";
+static const char* VORTEX_VERSION = "v0.8.0";
 
 static const int PALETTE_COUNT = 10;
 static const ccColor3B PALETTE[PALETTE_COUNT] = {
@@ -178,9 +180,9 @@ static ccColor4F whiteA(float a) {
 	return ccc4f(a, a, a, a);
 }
 
-static const int TAB_COUNT = 5;
-static const char* TAB_NAMES[TAB_COUNT] = {"Cheats", "Utilities", "Visual", "Macro", "Settings"};
-static const float TAB_Y[TAB_COUNT] = {186.f, 150.f, 114.f, 78.f, 42.f};
+static const int TAB_COUNT = 6;
+static const char* TAB_NAMES[TAB_COUNT] = {"Cheats", "Utilities", "Visual", "Macro", "Practice", "Settings"};
+static const float TAB_Y[TAB_COUNT] = {186.f, 154.f, 122.f, 90.f, 58.f, 26.f};
 
 static float swatchX(int i) {
 	return -52.f + 22.f * static_cast<float>(i);
@@ -371,6 +373,7 @@ protected:
 	TextInput* m_speedInput = nullptr;
 	CCLabelBMFont* m_cpsLabel = nullptr;
 	CCLabelBMFont* m_waveLabel = nullptr;
+	CCLabelBMFont* m_lineLabel = nullptr;
 	CCLabelBMFont* m_macroStatus = nullptr;
 	CCLabelBMFont* m_macroName = nullptr;
 	CCDrawNode* m_recTrack = nullptr;
@@ -394,6 +397,7 @@ protected:
 		this->buildUtilitiesTab();
 		this->buildVisualTab();
 		this->buildMacroTab();
+		this->buildPracticeTab();
 		this->buildSettingsTab();
 
 		this->selectTab(0, false);
@@ -886,6 +890,50 @@ protected:
 
 	// ----- tab: Macro -----
 
+	void buildPracticeTab() {
+		CCMenu* menu = nullptr;
+		auto node = this->makeTab(4, menu);
+
+		this->addToggleRow(node, menu, rowY(0), 8, "Trajectory", "Green: hold. Red: release");
+
+		float c2 = rowY(1);
+		this->addCard(node, c2);
+		this->addText(node, "Line length", ccp(-58.f, c2 + 8.f), 0.72f, true);
+		this->addText(node, "Long is heavier", ccp(-58.f, c2 - 8.f), 0.5f, true, 150);
+
+		auto prev = this->makeSmallButton("<", menu_selector(CheatMenuPopup::onLinePrev));
+		menu->addChildAtPosition(prev, Anchor::Center, ccp(CX + 32.f, c2));
+
+		m_lineLabel = CCLabelBMFont::create("Medium", "goldFont.fnt");
+		m_lineLabel->setScale(0.42f);
+		node->addChildAtPosition(m_lineLabel, Anchor::Center, ccp(CX + 67.f, c2));
+
+		auto next = this->makeSmallButton(">", menu_selector(CheatMenuPopup::onLineNext));
+		menu->addChildAtPosition(next, Anchor::Center, ccp(CX + 102.f, c2));
+		this->changeLine(0);
+
+		float c3 = rowY(2);
+		this->addCard(node, c3);
+		this->addText(node, "Practice macros", ccp(-58.f, c3 + 8.f), 0.72f, true);
+		this->addText(node, "Turn on Record and use checkpoints", ccp(-58.f, c3 - 8.f), 0.45f, true, 150);
+	}
+
+	void changeLine(int step) {
+		static const char* NAMES[3] = {"Short", "Medium", "Long"};
+		int i = std::clamp(Mod::get()->getSavedValue<int>("traj-len", 1), 0, 2);
+		i = (i + step + 3) % 3;
+		Mod::get()->setSavedValue<int>("traj-len", i);
+		m_lineLabel->setString(NAMES[i]);
+	}
+
+	void onLinePrev(CCObject*) {
+		this->changeLine(-1);
+	}
+
+	void onLineNext(CCObject*) {
+		this->changeLine(1);
+	}
+
 	void buildMacroTab() {
 		CCMenu* menu = nullptr;
 		auto node = this->makeTab(3, menu);
@@ -992,7 +1040,7 @@ protected:
 
 	void buildSettingsTab() {
 		CCMenu* menu = nullptr;
-		auto node = this->makeTab(4, menu);
+		auto node = this->makeTab(5, menu);
 
 		float rowCy[2] = {rowY(0), rowY(1)};
 		const char* rowName[2] = {"Color 1", "Color 2"};
