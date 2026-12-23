@@ -205,7 +205,9 @@ namespace {
 	}
 
 	std::filesystem::path folder() {
-		return std::filesystem::path(Mod::get()->getSaveDir()) / "replays";
+		// Geode has its own path type: go through a UTF-8 string
+		std::string dir = Mod::get()->getSaveDir().string();
+		return std::filesystem::path(std::u8string(dir.begin(), dir.end())) / "replays";
 	}
 
 	std::string safeName(std::string const& name) {
@@ -397,7 +399,8 @@ class $modify(MacroPlayLayer, PlayLayer) {
 			if (s_mode == Mode::Recording) {
 				s_clearPending = true;
 				if (m_level) {
-					s_levelName = std::string(m_level->m_levelName);
+					std::string name = m_level->m_levelName;
+					s_levelName = name;
 					s_levelID = m_level->m_levelID.value();
 				}
 			} else {
