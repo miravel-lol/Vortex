@@ -914,7 +914,7 @@ protected:
 				fmt::format("{}/{} {}", m_macroIndex + 1, count, m_macros[m_macroIndex]).c_str()
 			);
 		}
-		m_macroName->limitWidth(130.f, 0.5f, 0.2f);
+		m_macroName->limitLabelWidth(130.f, 0.5f, 0.2f);
 	}
 
 	void refreshMacroSwitches() {
