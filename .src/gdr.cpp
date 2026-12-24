@@ -38,9 +38,9 @@ namespace {
 		double real(int n) {
 			uint64_t bits = this->big(n);
 			if (n == 4) {
-				uint32_t small = static_cast<uint32_t>(bits);
+				uint32_t narrow = static_cast<uint32_t>(bits);
 				float f;
-				std::memcpy(&f, &small, 4);
+				std::memcpy(&f, &narrow, 4);
 				return f;
 			}
 			double d;
