@@ -5,6 +5,8 @@
 #include <Geode/modify/CCDirector.hpp>
 #include <Geode/modify/CCScheduler.hpp>
 #include <Geode/ui/TextInput.hpp>
+#include <Geode/utils/async.hpp>
+#include <Geode/utils/file.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/HardStreak.hpp>
@@ -960,7 +962,9 @@ protected:
 		float r3 = rowY(2);
 		this->addCard(node, r3);
 		this->addText(node, "Save", ccp(-58.f, r3 + 8.f), 0.72f, true);
-		this->addText(node, "Vortex format (.vrtx)", ccp(-58.f, r3 - 8.f), 0.5f, true, 150);
+		this->addText(node, ".vrtx / import GDR", ccp(-58.f, r3 - 8.f), 0.5f, true, 112);
+		auto gdrBtn = this->makeSmallButton("GDR", menu_selector(CheatMenuPopup::onImportGdr), 40.f, 0.42f);
+		menu->addChildAtPosition(gdrBtn, Anchor::Center, ccp(CX + 36.f, r3));
 		auto saveBtn = this->makeSmallButton("Save", menu_selector(CheatMenuPopup::onSaveMacro), 52.f, 0.45f);
 		menu->addChildAtPosition(saveBtn, Anchor::Center, ccp(CX + 89.f, r3));
 
@@ -1018,6 +1022,36 @@ protected:
 		this->notify(macro::save());
 		m_macros = macro::list();
 		this->refreshMacroName();
+	}
+
+	// pick a GDR file and convert it to .vrtx
+	void onImportGdr(CCObject*) {
+		Ref<CheatMenuPopup> self = this;
+		async::spawn(
+			file::pick(file::PickMode::OpenFile, file::FilePickOptions {
+				.filters = { file::FilePickOptions::Filter {
+					.description = "GDR macros",
+					.files = { "*.gdr", "*.gdr2", "*.json" },
+				}}
+			}),
+			[self](file::PickResult result) {
+				if (result.isErr()) {
+					Notification::create("Could not open the file picker", NotificationIcon::Error)->show();
+					return;
+				}
+				auto picked = std::move(result).unwrap();
+				if (!picked) return;  // cancelled
+
+				auto message = macro::importGdr(picked->string());
+				Notification::create(message, NotificationIcon::Info, 3.f)->show();
+
+				// the menu may have been closed in the meantime
+				if (!self->getParent()) return;
+				self->m_macros = macro::list();
+				self->refreshMacroName();
+				self->refreshMacroSwitches();
+			}
+		);
 	}
 
 	void onMacroPrev(CCObject*) {

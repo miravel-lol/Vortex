@@ -11,6 +11,7 @@
 #include <iterator>
 #include <memory>
 
+#include "gdr.hpp"
 #include "macro.hpp"
 #include "state.hpp"
 
@@ -289,8 +290,8 @@ namespace macro {
 		return fmt::format("Ready: {} inputs", count);
 	}
 
-	std::string save() {
-		if (s_inputs.empty()) return "Nothing to save";
+	// writes the current macro to a new file, returns its name (empty on failure)
+	static std::string writeFile() {
 
 		std::error_code ec;
 		auto dir = folder();
@@ -306,8 +307,59 @@ namespace macro {
 		auto data = encode();
 		file.write(reinterpret_cast<char const*>(data.data()), static_cast<std::streamsize>(data.size()));
 		file.close();
-		if (!file) return "Could not save the macro";
+		if (!file) return "";
+		return name;
+	}
+
+	std::string save() {
+		if (s_inputs.empty()) return "Nothing to save";
+		std::string name = writeFile();
+		if (name.empty()) return "Could not save the macro";
 		return fmt::format("Saved: {}.vrtx", name);
+	}
+
+	std::string importGdr(std::string const& path) {
+		auto source = std::filesystem::path(std::u8string(path.begin(), path.end()));
+		std::ifstream file(source, std::ios::binary | std::ios::ate);
+		if (!file) return "Could not open the file";
+
+		auto size = static_cast<std::streamoff>(file.tellg());
+		if (size <= 0 || size > 16 * 1024 * 1024) return "This is not a GDR macro";
+		Bytes data(static_cast<size_t>(size));
+		file.seekg(0);
+		file.read(reinterpret_cast<char*>(data.data()), size);
+		if (!file) return "Could not read the file";
+
+		gdr_import::Replay replay;
+		if (!gdr_import::parse(data, replay)) return "This is not a GDR macro";
+
+		std::vector<Input> inputs;
+		inputs.reserve(replay.inputs.size());
+		for (auto const& in : replay.inputs) {
+			// GDR bots count steps from 1, Vortex counts from 0
+			double step = in.frame > 0 ? static_cast<double>(in.frame - 1) : 0.0;
+			long long frame = std::llround(step * TPS / replay.framerate);
+			if (frame > 1'000'000'000) return "The macro is too long";
+			inputs.push_back({static_cast<int>(frame), in.button, !in.player2, in.down});
+		}
+
+		if (s_mode == Mode::Playing) {
+			if (auto play = PlayLayer::get()) releaseAll(play);
+		}
+		s_mode = Mode::Idle;
+		s_live = false;
+		s_clearPending = false;
+		s_inputs = std::move(inputs);
+		s_levelID = replay.levelID;
+		s_levelName = replay.levelName.empty() ? "imported" : replay.levelName;
+
+		std::string name = writeFile();
+		if (name.empty()) return "Could not save the macro";
+		std::string message = fmt::format("Converted: {}.vrtx ({} inputs)", name, s_inputs.size());
+		if (std::abs(replay.framerate - 240.0) > 0.5) {
+			message += fmt::format(". Made at {:.0f} TPS, may be inaccurate", replay.framerate);
+		}
+		return message;
 	}
 
 	std::string load(std::string const& name) {

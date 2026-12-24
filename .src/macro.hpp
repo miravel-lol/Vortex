@@ -21,6 +21,10 @@ namespace macro {
 	std::string save();
 	std::string load(std::string const& name);
 
+	// turns a GDR file (.gdr, .gdr.json, .gdr2) into a .vrtx macro and loads it;
+	// "path" is UTF-8; returns a message to show to the player
+	std::string importGdr(std::string const& path);
+
 	// names of saved macros, sorted
 	std::vector<std::string> list();
 
