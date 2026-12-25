@@ -149,10 +149,12 @@ class $modify(StepperLayer, GJBaseGameLayer) {
 		m_fields->stopLabel->setString(s_wanted ? "Play" : "Stop");
 	}
 
-	double getModifiedDelta(float dt) {
+	// the game calls this every frame; not calling the original keeps the level still
+	void update(float dt) {
 		auto play = PlayLayer::get();
 		if (!play || static_cast<GJBaseGameLayer*>(play) != this) {
-			return GJBaseGameLayer::getModifiedDelta(dt);
+			GJBaseGameLayer::update(dt);
+			return;
 		}
 
 		this->updateButtons();
@@ -165,17 +167,19 @@ class $modify(StepperLayer, GJBaseGameLayer) {
 
 		if (!s_frozen) {
 			s_pending = 0;
-			return GJBaseGameLayer::getModifiedDelta(dt);
+			GJBaseGameLayer::update(dt);
+			return;
 		}
 
 		s_used = true;
-		if (s_pending <= 0) return 0.0;
+		if (s_pending <= 0) return;
 		s_pending--;
 
-		// one physics step, shorter when the level slows time down
-		double step = std::min(m_gameState.m_timeWarp, 1.f) / 240.0;
+		// exactly one physics step, shorter when the level slows time down
+		float step = std::min(m_gameState.m_timeWarp, 1.f) / 240.f;
 		s_stepped += 1.0 / 240.0;
-		return step;
+		m_extraDelta = 0.0;
+		GJBaseGameLayer::update(step);
 	}
 };
 
