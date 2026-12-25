@@ -12,6 +12,7 @@
 #include <Geode/modify/HardStreak.hpp>
 
 #include "macro.hpp"
+#include "stepper.hpp"
 #include "trajectory.hpp"
 
 using namespace geode::prelude;
@@ -40,7 +41,8 @@ static bool opt(const char* name);
 static bool anyCheatActive() {
 	return isNoclip() || getSpeed() != 1.f || opt("autoclick") ||
 		macro::isPlaying() || macro::usedThisAttempt() ||
-		opt("trajectory") || trajectory::usedThisAttempt();
+		opt("trajectory") || trajectory::usedThisAttempt() ||
+		opt("frame-step") || stepper::usedThisAttempt();
 }
 
 static void applySpeed(float speed) {
@@ -57,10 +59,11 @@ static float realDt(float dt) {
 }
 
 // Simple on/off options of the Visual and Utilities tabs.
-static const int TOGGLE_COUNT = 9;
+static const int TOGGLE_COUNT = 10;
 static const char* TOGGLE_NAMES[TOGGLE_COUNT] = {
 	"hide-attempts", "hitboxes", "fps", "confirm-exit",
-	"no-markers", "hide-testmode", "quick-respawn", "autoclick", "trajectory"
+	"no-markers", "hide-testmode", "quick-respawn", "autoclick", "trajectory",
+	"frame-step"
 };
 
 // Autoclick rates (clicks per second)
@@ -113,7 +116,7 @@ class $modify(VortexSpeed, CCScheduler) {
 // ---------------------------------------------------------------
 
 static const float PI_F = 3.14159265f;
-static const char* VORTEX_VERSION = "v0.8.0";
+static const char* VORTEX_VERSION = "v0.10.0";
 
 static const int PALETTE_COUNT = 10;
 static const ccColor3B PALETTE[PALETTE_COUNT] = {
@@ -918,6 +921,8 @@ protected:
 		this->addCard(node, c3);
 		this->addText(node, "Practice macros", ccp(-58.f, c3 + 8.f), 0.72f, true);
 		this->addText(node, "Turn on Record and use checkpoints", ccp(-58.f, c3 - 8.f), 0.45f, true, 150);
+
+		this->addToggleRow(node, menu, rowY(3), 9, "Frame stepper", "Stop and Step buttons in a level");
 	}
 
 	void changeLine(int step) {
@@ -1477,7 +1482,7 @@ class $modify(CheatPlayLayer, PlayLayer) {
 	}
 
 	void runAutoclick(float dt) {
-		bool on = opt("autoclick") && !macro::isPlaying() && m_player1 && !m_player1->m_isDead && !m_isPaused;
+		bool on = opt("autoclick") && !macro::isPlaying() && !stepper::isFrozen() && m_player1 && !m_player1->m_isDead && !m_isPaused;
 
 		if (!on) {
 			if (m_fields->clickDown) {
