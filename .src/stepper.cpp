@@ -24,7 +24,7 @@ namespace {
 	}
 
 	bool enabled() {
-		return Mod::get()->getSavedValue<bool>("frame-step", false);
+		return Mod::get()->getSavedValue<bool>("opt-frame-step", false);
 	}
 
 	// keep the music still while frozen, and put it back in place afterwards
