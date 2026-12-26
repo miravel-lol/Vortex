@@ -1,5 +1,7 @@
 #include <Geode/Geode.hpp>
+#include <Geode/modify/AnimatedGameObject.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
+#include <Geode/modify/GameObject.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 
 #include <algorithm>
@@ -76,10 +78,9 @@ namespace {
 		}
 	}
 
+	// only for a sprite that got on screen in spite of the hooks below
 	void makeInvisible(CCSprite* sprite) {
-		if (!sprite) return;
-		sprite->setOpacity(0);
-		sprite->setVisible(false);
+		if (sprite && sprite->getParent() && sprite->getOpacity() > 0) sprite->setOpacity(0);
 	}
 
 	bool isOurLayer(GJBaseGameLayer* layer) {
@@ -114,6 +115,23 @@ class $modify(LayoutBaseLayer, GJBaseGameLayer) {
 	}
 };
 
+// "Activating" is what puts an object's sprites on screen. Decoration never gets
+// there, so it costs nothing to draw and cannot blink. The object itself stays
+// in the level, because triggers may move or rotate things around it.
+class $modify(LayoutObject, GameObject) {
+	void activateObject() {
+		if (s_active && m_isHide) return;
+		GameObject::activateObject();
+	}
+};
+
+class $modify(LayoutAnimatedObject, AnimatedGameObject) {
+	void activateObject() {
+		if (s_active && m_isHide) return;
+		AnimatedGameObject::activateObject();
+	}
+};
+
 class $modify(LayoutPlayLayer, PlayLayer) {
 	bool init(GJGameLevel* level, bool dontCreateObjects) {
 		s_active = Mod::get()->getSavedValue<bool>("opt-layout", false);
@@ -126,7 +144,7 @@ class $modify(LayoutPlayLayer, PlayLayer) {
 			if (isVisualTrigger(object->m_objectID)) return;
 
 			if (isDecoration(object)) {
-				// marks the object for updateVisibility below
+				// marked objects are never put on screen, see below
 				object->m_isHide = true;
 			} else {
 				makePlain(object);
@@ -135,8 +153,7 @@ class $modify(LayoutPlayLayer, PlayLayer) {
 		PlayLayer::addObject(object);
 	}
 
-	// The game sets the look of every object on screen here, so decoration has
-	// to be made invisible right after it, each time.
+	// a safety net for decoration that was drawn some other way
 	void updateVisibility(float dt) {
 		PlayLayer::updateVisibility(dt);
 		if (!s_active) return;
