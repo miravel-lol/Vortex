@@ -11,6 +11,7 @@
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/HardStreak.hpp>
 
+#include "layout.hpp"
 #include "macro.hpp"
 #include "stepper.hpp"
 #include "trajectory.hpp"
@@ -42,7 +43,8 @@ static bool anyCheatActive() {
 	return isNoclip() || getSpeed() != 1.f || opt("autoclick") ||
 		macro::isPlaying() || macro::usedThisAttempt() ||
 		opt("trajectory") || trajectory::usedThisAttempt() ||
-		opt("frame-step") || stepper::usedThisAttempt();
+		opt("frame-step") || stepper::usedThisAttempt() ||
+		layout::active();
 }
 
 static void applySpeed(float speed) {
@@ -59,11 +61,11 @@ static float realDt(float dt) {
 }
 
 // Simple on/off options of the Visual and Utilities tabs.
-static const int TOGGLE_COUNT = 10;
+static const int TOGGLE_COUNT = 11;
 static const char* TOGGLE_NAMES[TOGGLE_COUNT] = {
 	"hide-attempts", "hitboxes", "fps", "confirm-exit",
 	"no-markers", "hide-testmode", "quick-respawn", "autoclick", "trajectory",
-	"frame-step"
+	"frame-step", "layout"
 };
 
 // Autoclick rates (clicks per second)
@@ -116,7 +118,7 @@ class $modify(VortexSpeed, CCScheduler) {
 // ---------------------------------------------------------------
 
 static const float PI_F = 3.14159265f;
-static const char* VORTEX_VERSION = "v0.10.1";
+static const char* VORTEX_VERSION = "v0.11.0";
 
 static const int PALETTE_COUNT = 10;
 static const ccColor3B PALETTE[PALETTE_COUNT] = {
@@ -185,9 +187,10 @@ static ccColor4F whiteA(float a) {
 	return ccc4f(a, a, a, a);
 }
 
-static const int TAB_COUNT = 6;
-static const char* TAB_NAMES[TAB_COUNT] = {"Cheats", "Utilities", "Visual", "Macro", "Practice", "Settings"};
-static const float TAB_Y[TAB_COUNT] = {186.f, 154.f, 122.f, 90.f, 58.f, 26.f};
+static const int TAB_COUNT = 7;
+static const char* TAB_NAMES[TAB_COUNT] = {"Cheats", "Utilities", "Visual", "Macro", "Practice", "Settings", "Level"};
+// "Level" is shown fourth, between Visual and Macro
+static const float TAB_Y[TAB_COUNT] = {188.f, 161.f, 134.f, 80.f, 53.f, 26.f, 107.f};
 
 static float swatchX(int i) {
 	return -52.f + 22.f * static_cast<float>(i);
@@ -350,7 +353,7 @@ protected:
 	static constexpr float W = 400.f;
 	static constexpr float H = 250.f;
 	static constexpr float TAB_W = 90.f;
-	static constexpr float TAB_H = 30.f;
+	static constexpr float TAB_H = 25.f;
 	static constexpr float TAB_CX = 65.f;
 	static constexpr float CX = 55.f;    // content area center (offset from window center)
 	static constexpr float CY = -13.f;
@@ -404,6 +407,7 @@ protected:
 		this->buildMacroTab();
 		this->buildPracticeTab();
 		this->buildSettingsTab();
+		this->buildLevelTab();
 
 		this->selectTab(0, false);
 		this->refreshMarkers();
@@ -891,6 +895,20 @@ protected:
 
 	void onWaveNext(CCObject*) {
 		this->changeWave(1);
+	}
+
+	// ----- tab: Level -----
+
+	void buildLevelTab() {
+		CCMenu* menu = nullptr;
+		auto node = this->makeTab(6, menu);
+
+		this->addToggleRow(node, menu, rowY(0), 10, "Layout mode", "Only gameplay, no decoration");
+
+		float c2 = rowY(1);
+		this->addCard(node, c2);
+		this->addText(node, "How to apply", ccp(-58.f, c2 + 8.f), 0.72f, true);
+		this->addText(node, "Leave the level and enter it again", ccp(-58.f, c2 - 8.f), 0.45f, true, 170);
 	}
 
 	// ----- tab: Macro -----

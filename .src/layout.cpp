@@ -1,0 +1,140 @@
+#include <Geode/Geode.hpp>
+#include <Geode/modify/GJBaseGameLayer.hpp>
+#include <Geode/modify/PlayLayer.hpp>
+
+#include <algorithm>
+#include <iterator>
+
+#include "layout.hpp"
+
+using namespace geode::prelude;
+
+namespace {
+	// decided when the level is opened: objects are only filtered while it loads
+	bool s_active = false;
+
+	const ccColor3B BACKGROUND = {40, 100, 220};
+	const ccColor3B GROUND = {0, 70, 180};
+
+	// triggers that only change how the level looks
+	bool isVisualTrigger(int id) {
+		static const int IDS[] = {
+			29, 30, 104, 105, 221, 717, 718, 743, 744, 899, 900, 915,  // color
+			1006, 1007,              // pulse, alpha
+			1520,                    // shake
+			1612, 1613,              // hide and show the player
+			1818, 1819,              // background effect
+			2999, 3029, 3030, 3031,  // change background and ground
+			3606, 3612,              // background speed
+			3608,                    // spawn particles
+			3009, 3010, 3014, 3015, 3020, 3021  // area fade and tint
+		};
+		// 2903 - 2924: gradient and shader triggers
+		if (id >= 2903 && id <= 2924) return true;
+		return std::find(std::begin(IDS), std::end(IDS), id) != std::end(IDS);
+	}
+
+	bool isDecoration(GameObject* object) {
+		if (object->m_isTrigger) return false;
+		// particles
+		if (object->m_objectID == 1586 || object->m_objectID == 2065) return true;
+
+		switch (object->m_objectType) {
+			// things the player can touch are always shown
+			case GameObjectType::Solid:
+			case GameObjectType::Slope:
+			case GameObjectType::Hazard:
+			case GameObjectType::AnimatedHazard:
+				return false;
+			case GameObjectType::Decoration:
+				return true;
+			default:
+				return object->m_isNoTouch;
+		}
+	}
+
+	// plain white, no glow, no fading; also shows blocks the creator has hidden
+	void makePlain(GameObject* object) {
+		object->m_isHide = false;
+		object->m_hasNoGlow = true;
+		object->m_isDontEnter = true;
+		object->m_isDontFade = true;
+		object->m_ignoreEnter = true;
+		object->m_ignoreFade = true;
+		object->m_activeMainColorID = -1;
+		object->m_activeDetailColorID = -1;
+		object->m_baseUsesHSV = false;
+		object->m_detailUsesHSV = false;
+	}
+
+	void paintBackground(GJBaseGameLayer* layer) {
+		if (layer->m_background) layer->m_background->setColor(BACKGROUND);
+		for (auto ground : {layer->m_groundLayer, layer->m_groundLayer2}) {
+			if (!ground) continue;
+			ground->updateGround01Color(GROUND);
+			ground->updateGround02Color(GROUND);
+		}
+	}
+
+	bool isOurLayer(GJBaseGameLayer* layer) {
+		auto play = PlayLayer::get();
+		return s_active && play && static_cast<GJBaseGameLayer*>(play) == layer;
+	}
+}
+
+namespace layout {
+	bool active() {
+		return s_active;
+	}
+}
+
+class $modify(LayoutBaseLayer, GJBaseGameLayer) {
+	void createBackground(int background) {
+		GJBaseGameLayer::createBackground(isOurLayer(this) ? 1 : background);
+	}
+
+	void createMiddleground(int middleground) {
+		GJBaseGameLayer::createMiddleground(isOurLayer(this) ? 0 : middleground);
+	}
+
+	void shakeCamera(float duration, float strength, float interval) {
+		if (isOurLayer(this)) return;
+		GJBaseGameLayer::shakeCamera(duration, strength, interval);
+	}
+
+	void updateLevelColors() {
+		GJBaseGameLayer::updateLevelColors();
+		if (isOurLayer(this)) paintBackground(this);
+	}
+};
+
+class $modify(LayoutPlayLayer, PlayLayer) {
+	bool init(GJGameLevel* level, bool dontCreateObjects) {
+		s_active = Mod::get()->getSavedValue<bool>("opt-layout", false);
+		return PlayLayer::init(level, dontCreateObjects);
+	}
+
+	void addObject(GameObject* object) {
+		if (s_active && object) {
+			// visual triggers are left out of the level completely
+			if (isVisualTrigger(object->m_objectID)) return;
+
+			if (isDecoration(object)) {
+				object->m_isHide = true;
+			} else {
+				makePlain(object);
+			}
+		}
+		PlayLayer::addObject(object);
+	}
+
+	void postUpdate(float dt) {
+		PlayLayer::postUpdate(dt);
+		if (s_active) paintBackground(this);
+	}
+
+	void onQuit() {
+		s_active = false;
+		PlayLayer::onQuit();
+	}
+};
