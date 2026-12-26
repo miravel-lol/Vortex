@@ -14,6 +14,9 @@ using namespace geode::prelude;
 namespace {
 	// decided when the level is opened: objects are only filtered while it loads
 	bool s_active = false;
+	// how far to the right the level reaches, so its length stays the same
+	float s_reach = 0.f;
+	Ref<GameObject> s_farthest;  // the farthest decoration that was left out
 
 	const ccColor3B BACKGROUND = {40, 100, 220};
 	const ccColor3B GROUND = {0, 70, 180};
@@ -135,6 +138,8 @@ class $modify(LayoutAnimatedObject, AnimatedGameObject) {
 class $modify(LayoutPlayLayer, PlayLayer) {
 	bool init(GJGameLevel* level, bool dontCreateObjects) {
 		s_active = Mod::get()->getSavedValue<bool>("opt-layout", false);
+		s_reach = 0.f;
+		s_farthest = nullptr;
 		return PlayLayer::init(level, dontCreateObjects);
 	}
 
@@ -143,14 +148,32 @@ class $modify(LayoutPlayLayer, PlayLayer) {
 			// visual triggers are left out of the level completely
 			if (isVisualTrigger(object->m_objectID)) return;
 
+			float x = object->getPositionX();
 			if (isDecoration(object)) {
+				// No trigger can reach an object without groups, so it is not
+				// added at all: the game has that much less to work through.
+				if (object->m_groupCount <= 0) {
+					if (!s_farthest || x > s_farthest->getPositionX()) s_farthest = object;
+					return;
+				}
 				// marked objects are never put on screen, see below
 				object->m_isHide = true;
 			} else {
 				makePlain(object);
 			}
+			s_reach = std::max(s_reach, x);
 		}
 		PlayLayer::addObject(object);
+	}
+
+	void createObjectsFromSetupFinished() {
+		// decoration at the very end still decides where the level ends
+		if (s_active && s_farthest && s_farthest->getPositionX() > s_reach) {
+			s_farthest->m_isHide = true;
+			PlayLayer::addObject(s_farthest);
+		}
+		s_farthest = nullptr;
+		PlayLayer::createObjectsFromSetupFinished();
 	}
 
 	// a safety net for decoration that was drawn some other way
@@ -175,6 +198,7 @@ class $modify(LayoutPlayLayer, PlayLayer) {
 
 	void onQuit() {
 		s_active = false;
+		s_farthest = nullptr;
 		PlayLayer::onQuit();
 	}
 };
