@@ -76,6 +76,12 @@ namespace {
 		}
 	}
 
+	void makeInvisible(CCSprite* sprite) {
+		if (!sprite) return;
+		sprite->setOpacity(0);
+		sprite->setVisible(false);
+	}
+
 	bool isOurLayer(GJBaseGameLayer* layer) {
 		auto play = PlayLayer::get();
 		return s_active && play && static_cast<GJBaseGameLayer*>(play) == layer;
@@ -120,12 +126,29 @@ class $modify(LayoutPlayLayer, PlayLayer) {
 			if (isVisualTrigger(object->m_objectID)) return;
 
 			if (isDecoration(object)) {
+				// marks the object for updateVisibility below
 				object->m_isHide = true;
 			} else {
 				makePlain(object);
 			}
 		}
 		PlayLayer::addObject(object);
+	}
+
+	// The game sets the look of every object on screen here, so decoration has
+	// to be made invisible right after it, each time.
+	void updateVisibility(float dt) {
+		PlayLayer::updateVisibility(dt);
+		if (!s_active) return;
+
+		int count = std::min<int>(m_activeObjectsCount, static_cast<int>(m_activeObjects.size()));
+		for (int i = 0; i < count; i++) {
+			auto object = m_activeObjects[i];
+			if (!object || !object->m_isHide) continue;
+			makeInvisible(object);
+			makeInvisible(object->m_colorSprite);
+			makeInvisible(object->m_glowSprite);
+		}
 	}
 
 	void postUpdate(float dt) {
