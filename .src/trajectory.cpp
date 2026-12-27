@@ -182,7 +182,8 @@ namespace {
 
 		ccColor4F color = hold ? ccc4f(0.35f, 1.f, 0.55f, 1.f) : ccc4f(1.f, 0.35f, 0.45f, 1.f);
 
-		CCPoint previous = ghost->m_position;
+		// the node position is what the physics step moves; m_position can stay behind
+		CCPoint previous = ghost->getPosition();
 		int steps = lineSteps();
 		for (int i = 0; i < steps; i++) {
 			ghost->update(s_updateDt);
@@ -193,7 +194,7 @@ namespace {
 			layer->checkCollisions(ghost, s_collisionDt, false);
 			if (!s_dead) ghost->postCollision(s_updateDt, false);
 
-			CCPoint now = ghost->m_position;
+			CCPoint now = ghost->getPosition();
 			draw->drawSegment(previous, now, 0.8f, color);
 			s_drawnSteps = i + 1;
 			s_drawnLength += std::hypot(now.x - previous.x, now.y - previous.y);
@@ -344,7 +345,9 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
 		}
 		// temporary status line, until the trajectory is confirmed to work
 		if (s_problem.empty()) {
-			s_problem = fmt::format("Trajectory: {} steps, length {:.0f}", s_drawnSteps, s_drawnLength);
+			s_problem = fmt::format(
+				"Trajectory: {} steps, length {:.0f}, dt {:.3f}", s_drawnSteps, s_drawnLength, s_updateDt
+			);
 		}
 		m_fields->problem->setString(s_problem.c_str());
 	}
