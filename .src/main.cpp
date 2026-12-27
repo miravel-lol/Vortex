@@ -14,6 +14,7 @@
 #include "layout.hpp"
 #include "macro.hpp"
 #include "stepper.hpp"
+#include "themes.hpp"
 #include "trajectory.hpp"
 
 using namespace geode::prelude;
@@ -110,7 +111,7 @@ class $modify(VortexSpeed, CCScheduler) {
 // ---------------------------------------------------------------
 
 static const float PI_F = 3.14159265f;
-static const char* VORTEX_VERSION = "v0.16.0";
+static const char* VORTEX_VERSION = "v0.17.0";
 
 static const int PALETTE_COUNT = 10;
 static const ccColor3B PALETTE[PALETTE_COUNT] = {
@@ -135,16 +136,6 @@ static int colorIndex(int slot) {
 
 static bool isAnimated() {
 	return Mod::get()->getSavedValue<bool>("ui-anim", true);
-}
-
-static ccColor3B lerpColor(ccColor3B a, ccColor3B b, float t) {
-	if (t < 0.f) t = 0.f;
-	if (t > 1.f) t = 1.f;
-	return ccColor3B{
-		static_cast<GLubyte>(a.r + (b.r - a.r) * t),
-		static_cast<GLubyte>(a.g + (b.g - a.g) * t),
-		static_cast<GLubyte>(a.b + (b.b - a.b) * t)
-	};
 }
 
 // Points of a rounded rectangle (counter-clockwise), origin at bottom-left.
@@ -183,15 +174,15 @@ static ccColor4F whiteA(float a) {
 static const int TAB_COUNT = 6;
 enum Page {
 	PAGE_CHEATS, PAGE_VISUAL, PAGE_PRACTICE, PAGE_INTERFACE, PAGE_MACRO, PAGE_SETTINGS,
-	PAGE_SPEED, PAGE_CPS, PAGE_RENAME, PAGE_COUNT
+	PAGE_SPEED, PAGE_CPS, PAGE_RENAME, PAGE_THEMES, PAGE_COUNT
 };
 
 static const char* PAGE_TITLES[PAGE_COUNT] = {
-	"Cheats", "Visual", "Practice", "Interface", "Macro", "Settings", "Speed", "Autoclick", "Rename"
+	"Cheats", "Visual", "Practice", "Interface", "Macro", "Settings", "Speed", "Autoclick", "Rename", "Themes"
 };
 static const char* PAGE_HINTS[PAGE_COUNT] = {
 	"Game advantages", "Icon, level and effects", "Training tools", "Labels and buttons",
-	"Record and replay", "Look of the menu", "From 0.01x to 10x", "Clicks per second", "Latin letters and digits"
+	"Record and replay", "Look of the menu", "From 0.01x to 10x", "Clicks per second", "Latin letters and digits", "Flip through and apply"
 };
 
 // every tile of the menu
@@ -201,7 +192,7 @@ enum Tile {
 	TILE_STEPPER, TILE_HITBOXES, TILE_TRAJECTORY, TILE_LINE, TILE_RESPAWN, TILE_STARTPOS,
 	TILE_ATTEMPTS, TILE_MARKERS, TILE_TESTMODE, TILE_FPS, TILE_EXIT, TILE_PERCENT, TILE_CPSCOUNT,
 	TILE_RECORD, TILE_PLAY, TILE_SAVE, TILE_GDR, TILE_LOAD,
-	TILE_ANIMATION, TILE_COUNT
+	TILE_ANIMATION, TILE_THEME, TILE_COUNT
 };
 
 // ---------------------------------------------------------------
@@ -412,8 +403,11 @@ protected:
 		return 208.f - 32.f * static_cast<float>(i);
 	}
 
-	CCLayerGradient* m_gradA = nullptr;
-	CCLayerGradient* m_gradB = nullptr;
+	themes::View* m_background = nullptr;
+	// the theme picker
+	themes::View* m_preview = nullptr;
+	CCLabelBMFont* m_themeName = nullptr;
+	int m_shownTheme = 0;  // the theme on screen, saved only by Apply
 	CCMenu* m_springMenu = nullptr;
 	CCNode* m_pages[PAGE_COUNT] = {};
 	CCMenu* m_menus[PAGE_COUNT] = {};
@@ -430,13 +424,13 @@ protected:
 	std::vector<std::string> m_macros;
 	int m_macroIndex = 0;
 	int m_page = PAGE_CHEATS;
-	float m_time = 0.f;
 
 	bool init() {
 		if (!Popup::init(W, H)) return false;
 
 		this->setID("vortex-popup"_spr);
 		m_macros = macro::list();
+		m_shownTheme = themes::current();
 
 		this->buildBackground();
 		this->buildHeader();
@@ -451,6 +445,7 @@ protected:
 		this->buildSpeedPage();
 		this->buildCpsPage();
 		this->buildRenamePage();
+		this->buildThemesPage();
 
 		this->applyColors();
 		this->refreshTiles();
@@ -460,7 +455,7 @@ protected:
 		return true;
 	}
 
-	// ----- background: two colors shimmering in different directions -----
+	// ----- background: drawn by the chosen theme -----
 
 	void buildBackground() {
 		m_bgSprite->setVisible(false);
@@ -476,29 +471,10 @@ protected:
 			m_mainLayer->addChild(shadow, -5);
 		}
 
-		auto stencil = makeRoundedNode(W, H, 16.f, ccc4f(1.f, 1.f, 1.f, 1.f), 0.f, NO_BORDER);
-		auto clip = CCClippingNode::create(stencil);
-		m_mainLayer->addChild(clip, -4);
-
-		m_gradA = CCLayerGradient::create(ccc4(139, 92, 246, 255), ccc4(34, 211, 238, 255));
-		m_gradA->setContentSize(CCSize(W, H));
-		clip->addChild(m_gradA, 0);
-
-		m_gradB = CCLayerGradient::create(ccc4(34, 211, 238, 160), ccc4(139, 92, 246, 160));
-		m_gradB->setContentSize(CCSize(W, H));
-		clip->addChild(m_gradB, 1);
-
-		// glass sheen on the upper half
-		auto sheen = CCLayerGradient::create(ccc4(255, 255, 255, 46), ccc4(255, 255, 255, 0));
-		sheen->setContentSize(CCSize(W, H * 0.5f));
-		sheen->setPosition(ccp(0.f, H * 0.5f));
-		sheen->setVector(ccp(0.f, -1.f));
-		clip->addChild(sheen, 2);
-
-		clip->addChild(CCLayerColor::create(ccc4(0, 0, 0, 38), W, H), 3);
-
-		// thin outline around the window
-		m_mainLayer->addChild(makeRoundedNode(W, H, 16.f, ccc4f(0.f, 0.f, 0.f, 0.f), 0.6f, whiteA(0.5f)), -3);
+		m_background = themes::View::create(W, H);
+		m_mainLayer->addChild(m_background, -4);
+		// decorations of the theme go above the buttons
+		m_mainLayer->addChild(m_background->front(), 6);
 
 		// dark panels under the tabs and the tiles
 		this->addPanel(8.f, 8.f, 96.f, H - 16.f, 0.34f);
@@ -511,45 +487,20 @@ protected:
 		m_mainLayer->addChild(p, -2);
 	}
 
-	// everything that depends on the two chosen colors
+	// everything that depends on the theme and the two chosen colors
 	void applyColors() {
 		this->applyBackground();
-		redraw(m_selector, 84.f, 28.f, 9.f, whiteA(0.24f), 0.5f, whiteA(0.5f));
+		redraw(m_selector, 84.f, 28.f, 9.f, whiteA(0.24f), 0.7f, tint(themes::accent(m_shownTheme), 0.7f));
 	}
 
 	void applyBackground() {
-		ccColor3B c1 = PALETTE[colorIndex(1)];
-		ccColor3B c2 = PALETTE[colorIndex(2)];
-
-		if (!isAnimated()) {
-			m_gradA->setStartColor(c1);
-			m_gradA->setEndColor(c2);
-			m_gradA->setVector(ccp(0.f, -1.f));
-			m_gradB->setVisible(false);
-			return;
-		}
-
-		float t = m_time;
-		float s = 0.5f + 0.5f * std::sin(t * 0.9f);
-
-		m_gradA->setStartColor(lerpColor(c1, c2, s));
-		m_gradA->setEndColor(lerpColor(c2, c1, s));
-		m_gradA->setVector(ccp(std::cos(t * 0.45f), std::sin(t * 0.45f)));
-
-		float a = -t * 0.3f + 1.0f;
-		GLubyte op = static_cast<GLubyte>(110.f + 60.f * std::sin(t * 1.3f));
-		m_gradB->setVisible(true);
-		m_gradB->setStartColor(c2);
-		m_gradB->setEndColor(c1);
-		m_gradB->setStartOpacity(op);
-		m_gradB->setEndOpacity(op);
-		m_gradB->setVector(ccp(std::cos(a), std::sin(a)));
+		m_background->show(m_shownTheme, PALETTE[colorIndex(1)], PALETTE[colorIndex(2)], isAnimated());
 	}
 
 	void update(float dt) override {
 		// Keep the animation speed steady even when speedhack is on.
-		m_time += realDt(dt);
-		if (isAnimated()) this->applyBackground();
+		m_background->tick(realDt(dt));
+		if (m_page == PAGE_THEMES) m_preview->tick(realDt(dt));
 		if (m_page == PAGE_MACRO) this->refreshStatus();
 	}
 
@@ -666,7 +617,14 @@ protected:
 	}
 
 	void showPage(int page, bool animate) {
+		// leaving the picker without Apply brings the saved theme back
+		if (m_page == PAGE_THEMES && page != PAGE_THEMES && m_shownTheme != themes::current()) {
+			m_shownTheme = themes::current();
+			this->applyColors();
+			this->refreshTiles();
+		}
 		m_page = page;
+		if (m_preview) m_preview->front()->setVisible(page == PAGE_THEMES);
 		for (int i = 0; i < PAGE_COUNT; i++) m_pages[i]->setVisible(i == page);
 
 		m_title->setString(PAGE_TITLES[page]);
@@ -675,7 +633,10 @@ protected:
 		if (page == PAGE_MACRO) this->refreshStatus();
 
 		// a "..." page belongs to the Cheats tab
-		int tab = page < TAB_COUNT ? page : (page == PAGE_RENAME ? PAGE_MACRO : PAGE_CHEATS);
+		int tab = page < TAB_COUNT ? page
+			: page == PAGE_RENAME ? PAGE_MACRO
+			: page == PAGE_THEMES ? PAGE_SETTINGS
+			: PAGE_CHEATS;
 		for (int i = 0; i < TAB_COUNT; i++) m_tabLabels[i]->setOpacity(i == tab ? 255 : 150);
 
 		CCPoint target = ccp(56.f - 42.f, tabY(tab) - 14.f);
@@ -818,7 +779,8 @@ protected:
 			case TILE_SAVE: return "As .vrtx";
 			case TILE_GDR: return "Convert a file";
 			case TILE_LOAD: return "The one shown above";
-			case TILE_ANIMATION: return on ? "Moving colors" : "Still colors";
+			case TILE_ANIMATION: return on ? "Moving" : "Still";
+			case TILE_THEME: return themes::name(themes::current());
 			default: return "";
 		}
 	}
@@ -829,11 +791,14 @@ protected:
 			auto& view = m_tiles[i];
 			if (!view.bg) continue;
 			bool on = this->tileOn(i);
+			// themes color the frames of the tiles
+			ccColor3B accent = themes::accent(m_shownTheme);
+			float edge = m_shownTheme == 0 ? (on ? 0.90f : 0.18f) : (on ? 1.f : 0.6f);
 			redraw(
 				view.bg, view.width, TILE_H, 10.f,
 				on ? whiteA(0.30f) : ccc4f(0.f, 0.f, 0.f, 0.26f),
 				on ? 0.9f : 0.5f,
-				on ? whiteA(0.90f) : whiteA(0.18f)
+				tint(accent, edge)
 			);
 			view.dot->setVisible(on);
 			view.sub->setString(this->tileText(i).c_str());
@@ -905,6 +870,7 @@ protected:
 				Mod::get()->setSavedValue<bool>("ui-anim", !isAnimated());
 				this->applyBackground();
 				break;
+			case TILE_THEME: this->openThemes(); break;
 			default: break;
 		}
 		this->refreshTiles();
@@ -1214,7 +1180,7 @@ protected:
 
 	void buildSettingsPage() {
 		auto node = m_pages[PAGE_SETTINGS];
-		char const* names[2] = {"Color 1", "Color 2"};
+		char const* names[2] = {"Color 1 (Custom)", "Color 2 (Custom)"};
 
 		for (int k = 0; k < 2; k++) {
 			float y = rowY(k);
@@ -1245,6 +1211,7 @@ protected:
 		}
 
 		this->addTile(PAGE_SETTINGS, 2, 0, TILE_ANIMATION, "Animation");
+		this->addTile(PAGE_SETTINGS, 2, 1, TILE_THEME, "Theme");
 
 		auto hint = uiLabel("Drag the bubble to move it", 0.56f);
 		hint->setOpacity(180);
@@ -1261,6 +1228,9 @@ protected:
 	void pickColor(int slot, CCObject* sender) {
 		Mod::get()->setSavedValue<int>(slot == 1 ? "ui-c1" : "ui-c2", static_cast<CCNode*>(sender)->getTag());
 		this->refreshMarkers();
+		// the two colors are the Custom theme
+		themes::save(0);
+		m_shownTheme = 0;
 		this->applyColors();
 		this->refreshTiles();
 	}
@@ -1271,6 +1241,87 @@ protected:
 
 	void onPickColor2(CCObject* sender) {
 		this->pickColor(2, sender);
+	}
+
+	// ----- theme picker -----
+
+	static constexpr float PREVIEW = 0.48f;  // size of the card compared to the window
+
+	void buildThemesPage() {
+		auto node = m_pages[PAGE_THEMES];
+		float middle = LEFT + WIDTH / 2.f;
+		CCPoint corner = ccp(middle - W * PREVIEW / 2.f, 118.f - H * PREVIEW / 2.f);
+
+		m_preview = themes::View::create(W, H);
+		m_preview->setScale(PREVIEW);
+		m_preview->setAnchorPoint(ccp(0.f, 0.f));
+		m_preview->setPosition(corner);
+		node->addChild(m_preview, 0);
+
+		auto front = m_preview->front();
+		front->setScale(PREVIEW);
+		front->setAnchorPoint(ccp(0.f, 0.f));
+		front->setPosition(corner);
+		front->setVisible(false);
+		node->addChild(front, 1);
+
+		m_themeName = uiLabel("", 0.85f);
+		m_themeName->setPosition(ccp(middle, 209.f));
+		node->addChild(m_themeName, 3);
+
+		this->addButton(
+			m_menus[PAGE_THEMES], this->roundButton("<", 28.f, 60.f, 0.9f), ccp(LEFT + 14.f, 118.f),
+			menu_selector(CheatMenuPopup::onThemePrev)
+		);
+		this->addButton(
+			m_menus[PAGE_THEMES], this->roundButton(">", 28.f, 60.f, 0.9f), ccp(LEFT + WIDTH - 14.f, 118.f),
+			menu_selector(CheatMenuPopup::onThemeNext)
+		);
+		this->addButton(
+			m_menus[PAGE_THEMES], this->roundButton("Back", 100.f, 30.f, 0.75f), ccp(middle - 58.f, 24.f),
+			menu_selector(CheatMenuPopup::onThemeBack)
+		);
+		this->addButton(
+			m_menus[PAGE_THEMES], this->roundButton("Apply", 100.f, 30.f, 0.75f), ccp(middle + 58.f, 24.f),
+			menu_selector(CheatMenuPopup::onThemeApply)
+		);
+	}
+
+	void openThemes() {
+		m_shownTheme = themes::current();
+		this->showPage(PAGE_THEMES, true);
+		this->showTheme(0);
+	}
+
+	// the card and the whole menu show the theme at once
+	void showTheme(int step) {
+		int count = themes::count();
+		m_shownTheme = (m_shownTheme + step + count) % count;
+		m_preview->show(m_shownTheme, PALETTE[colorIndex(1)], PALETTE[colorIndex(2)], isAnimated());
+		m_themeName->setString(themes::name(m_shownTheme));
+		m_hint->setString(fmt::format(
+			"{} of {}{}", m_shownTheme + 1, count, m_shownTheme == themes::current() ? ", in use" : ""
+		).c_str());
+		this->applyColors();
+		this->refreshTiles();
+	}
+
+	void onThemePrev(CCObject*) {
+		this->showTheme(-1);
+	}
+
+	void onThemeNext(CCObject*) {
+		this->showTheme(1);
+	}
+
+	void onThemeBack(CCObject*) {
+		this->showPage(PAGE_SETTINGS, true);
+	}
+
+	void onThemeApply(CCObject*) {
+		themes::save(m_shownTheme);
+		this->showPage(PAGE_SETTINGS, true);
+		this->refreshTiles();
 	}
 
 public:
