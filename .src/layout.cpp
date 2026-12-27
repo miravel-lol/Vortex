@@ -41,6 +41,9 @@ namespace {
 
 	bool isDecoration(GameObject* object) {
 		if (object->m_isTrigger) return false;
+		// Teleport portals: the entrance keeps a pointer to its exit, so the exit
+		// must stay in the level, and both should be seen.
+		if (object->m_objectID == 747 || object->m_objectID == 749) return false;
 		// particles
 		if (object->m_objectID == 1586 || object->m_objectID == 2065) return true;
 
@@ -144,7 +147,8 @@ class $modify(LayoutPlayLayer, PlayLayer) {
 	}
 
 	void addObject(GameObject* object) {
-		if (s_active && object) {
+		// start positions stay as they are
+		if (s_active && object && object->m_objectID != 31) {
 			// visual triggers are left out of the level completely
 			if (isVisualTrigger(object->m_objectID)) return;
 
@@ -152,7 +156,11 @@ class $modify(LayoutPlayLayer, PlayLayer) {
 			if (isDecoration(object)) {
 				// No trigger can reach an object without groups, so it is not
 				// added at all: the game has that much less to work through.
-				if (object->m_groupCount <= 0) {
+				// Only pure decoration and particles are safe to leave out: other
+				// objects may be remembered by the game, so they are just hidden.
+				bool removable = object->m_objectType == GameObjectType::Decoration ||
+					object->m_objectID == 1586 || object->m_objectID == 2065;
+				if (removable && object->m_groupCount <= 0) {
 					if (!s_farthest || x > s_farthest->getPositionX()) s_farthest = object;
 					return;
 				}

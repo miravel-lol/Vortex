@@ -110,7 +110,7 @@ class $modify(VortexSpeed, CCScheduler) {
 // ---------------------------------------------------------------
 
 static const float PI_F = 3.14159265f;
-static const char* VORTEX_VERSION = "v0.13.0";
+static const char* VORTEX_VERSION = "v0.14.1";
 
 static const int PALETTE_COUNT = 10;
 static const ccColor3B PALETTE[PALETTE_COUNT] = {
@@ -196,10 +196,10 @@ static const char* PAGE_HINTS[PAGE_COUNT] = {
 
 // every tile of the menu
 enum Tile {
-	TILE_NOCLIP, TILE_SPEED, TILE_AUTOCLICK,
+	TILE_NOCLIP, TILE_SPEED, TILE_AUTOCLICK, TILE_ACCURACY, TILE_MUSIC,
 	TILE_LAYOUT, TILE_WAVE, TILE_RAINBOW, TILE_DEATH, TILE_PARTICLES, TILE_EFFECTS, TILE_SHAKE, TILE_PULSE,
-	TILE_STEPPER, TILE_HITBOXES, TILE_TRAJECTORY, TILE_LINE, TILE_RESPAWN,
-	TILE_ATTEMPTS, TILE_MARKERS, TILE_TESTMODE, TILE_FPS, TILE_EXIT,
+	TILE_STEPPER, TILE_HITBOXES, TILE_TRAJECTORY, TILE_LINE, TILE_RESPAWN, TILE_STARTPOS,
+	TILE_ATTEMPTS, TILE_MARKERS, TILE_TESTMODE, TILE_FPS, TILE_EXIT, TILE_PERCENT, TILE_CPSCOUNT,
 	TILE_RECORD, TILE_PLAY, TILE_SAVE, TILE_GDR, TILE_LOAD,
 	TILE_ANIMATION, TILE_COUNT
 };
@@ -768,6 +768,11 @@ protected:
 			case TILE_EFFECTS: return opt("no-effects");
 			case TILE_SHAKE: return opt("no-shake");
 			case TILE_PULSE: return opt("no-pulse");
+			case TILE_ACCURACY: return opt("accuracy");
+			case TILE_MUSIC: return opt("music-speed");
+			case TILE_STARTPOS: return opt("startpos");
+			case TILE_PERCENT: return opt("exact-percent");
+			case TILE_CPSCOUNT: return opt("cps");
 			case TILE_STEPPER: return opt("frame-step");
 			case TILE_RECORD: return macro::isRecording();
 			case TILE_PLAY: return macro::isPlaying();
@@ -799,6 +804,11 @@ protected:
 			case TILE_EFFECTS: return "Circles and flashes";
 			case TILE_SHAKE: return "Still camera";
 			case TILE_PULSE: return "No music pulsing";
+			case TILE_ACCURACY: return "Shown with Noclip";
+			case TILE_MUSIC: return "Follows Speed";
+			case TILE_STARTPOS: return "Arrows in level";
+			case TILE_PERCENT: return "Like 47.35%";
+			case TILE_CPSCOUNT: return "Your clicks";
 			case TILE_LINE: return LENGTHS[std::clamp(Mod::get()->getSavedValue<int>("traj-len", 1), 0, 2)];
 			case TILE_STEPPER: return "Stop and Step";
 			case TILE_RECORD: return "Also in practice";
@@ -865,6 +875,11 @@ protected:
 			case TILE_EFFECTS: this->flipOpt("no-effects"); break;
 			case TILE_SHAKE: this->flipOpt("no-shake"); break;
 			case TILE_PULSE: this->flipOpt("no-pulse"); break;
+			case TILE_ACCURACY: this->flipOpt("accuracy"); break;
+			case TILE_MUSIC: this->flipOpt("music-speed"); break;
+			case TILE_STARTPOS: this->flipOpt("startpos"); break;
+			case TILE_PERCENT: this->flipOpt("exact-percent"); break;
+			case TILE_CPSCOUNT: this->flipOpt("cps"); break;
 			case TILE_LINE: {
 				int length = std::clamp(Mod::get()->getSavedValue<int>("traj-len", 1), 0, 2);
 				Mod::get()->setSavedValue<int>("traj-len", (length + 1) % 3);
@@ -908,6 +923,8 @@ protected:
 		this->addTile(PAGE_CHEATS, 0, 0, TILE_NOCLIP, "Noclip");
 		this->addTile(PAGE_CHEATS, 0, 1, TILE_SPEED, "Speed", PAGE_SPEED);
 		this->addTile(PAGE_CHEATS, 1, 0, TILE_AUTOCLICK, "Autoclick", PAGE_CPS);
+		this->addTile(PAGE_CHEATS, 1, 1, TILE_ACCURACY, "Noclip accuracy");
+		this->addTile(PAGE_CHEATS, 2, 0, TILE_MUSIC, "Music speed");
 	}
 
 	void buildVisualPage() {
@@ -927,6 +944,7 @@ protected:
 		this->addTile(PAGE_PRACTICE, 1, 0, TILE_TRAJECTORY, "Trajectory");
 		this->addTile(PAGE_PRACTICE, 1, 1, TILE_LINE, "Line length");
 		this->addTile(PAGE_PRACTICE, 2, 0, TILE_RESPAWN, "Quick respawn");
+		this->addTile(PAGE_PRACTICE, 2, 1, TILE_STARTPOS, "StartPos switch");
 	}
 
 	void buildInterfacePage() {
@@ -935,6 +953,8 @@ protected:
 		this->addTile(PAGE_INTERFACE, 1, 0, TILE_MARKERS, "No death markers");
 		this->addTile(PAGE_INTERFACE, 1, 1, TILE_FPS, "FPS counter");
 		this->addTile(PAGE_INTERFACE, 2, 0, TILE_EXIT, "Confirm exit");
+		this->addTile(PAGE_INTERFACE, 2, 1, TILE_PERCENT, "Exact percent");
+		this->addTile(PAGE_INTERFACE, 3, 0, TILE_CPSCOUNT, "CPS counter");
 	}
 
 	void buildMacroPage() {
@@ -1391,9 +1411,18 @@ class $modify(CheatPlayLayer, PlayLayer) {
 		// autoclick
 		bool clickDown = false;
 		float clickPhase = 0.f;
+		// noclip accuracy
+		bool hit = false;     // something deadly was touched in this frame
+		bool wasHit = false;
+		int frames = 0;
+		int badFrames = 0;
+		int deaths = 0;
+		CCLabelBMFont* accuracy = nullptr;
 	};
 
 	void destroyPlayer(PlayerObject* player, GameObject* object) {
+		if (object != m_anticheatSpike && isNoclip()) m_fields->hit = true;
+
 		if (object == m_anticheatSpike || !isNoclip()) {
 			PlayLayer::destroyPlayer(player, object);
 
@@ -1499,6 +1528,55 @@ class $modify(CheatPlayLayer, PlayLayer) {
 
 		// autoclick
 		this->runAutoclick(dt);
+
+		this->updateAccuracy();
+	}
+
+	void updateAccuracy() {
+		bool on = isNoclip() && opt("accuracy");
+		bool running = !stepper::isFrozen() && !m_hasCompletedLevel && !m_isPaused &&
+			m_player1 && !m_player1->m_isDead;
+
+		if (running) {
+			m_fields->frames++;
+			if (m_fields->hit) {
+				m_fields->badFrames++;
+				// touching for several frames in a row is one death
+				if (!m_fields->wasHit) m_fields->deaths++;
+			}
+			m_fields->wasHit = m_fields->hit;
+			m_fields->hit = false;
+		}
+
+		if (on && !m_fields->accuracy && m_uiLayer) {
+			auto label = CCLabelBMFont::create("", "chatFont.fnt");
+			label->setScale(0.55f);
+			label->setAnchorPoint(ccp(0.f, 1.f));
+			label->setPosition(ccp(6.f, CCDirector::get()->getWinSize().height - 4.f));
+			m_uiLayer->addChild(label, 100);
+			m_fields->accuracy = label;
+		}
+		if (!m_fields->accuracy) return;
+
+		m_fields->accuracy->setVisible(on);
+		if (!on) return;
+
+		float clean = m_fields->frames > 0
+			? 100.f * (1.f - static_cast<float>(m_fields->badFrames) / static_cast<float>(m_fields->frames))
+			: 100.f;
+		auto text = fmt::format("Acc {:.2f}%  |  Deaths {}", clean, m_fields->deaths);
+		if (text != m_fields->accuracy->getString()) m_fields->accuracy->setString(text.c_str());
+		// red while something is being touched
+		m_fields->accuracy->setColor(m_fields->wasHit ? ccColor3B{255, 90, 90} : ccColor3B{255, 255, 255});
+	}
+
+	void resetLevel() {
+		m_fields->hit = false;
+		m_fields->wasHit = false;
+		m_fields->frames = 0;
+		m_fields->badFrames = 0;
+		m_fields->deaths = 0;
+		PlayLayer::resetLevel();
 	}
 
 	void runAutoclick(float dt) {
