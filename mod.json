@@ -6,7 +6,7 @@
 	},
 	"id": "miravel.vortex",
 	"name": "Vortex",
-	"version": "v0.11.3",
+	"version": "v0.12.1",
 	"developer": "Miravel",
 	"description": "Vortex: custom mod menu with cheats and utilities.",
 	"settings": {
@@ -20,6 +20,12 @@
 	"resources": {
 		"sprites": [
 			"bubble.png"
-		]
+		],
+		"fonts": {
+			"ui": {
+				"path": "font.ttf",
+				"size": 64
+			}
+		}
 	}
 }
