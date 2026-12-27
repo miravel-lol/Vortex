@@ -110,7 +110,7 @@ class $modify(VortexSpeed, CCScheduler) {
 // ---------------------------------------------------------------
 
 static const float PI_F = 3.14159265f;
-static const char* VORTEX_VERSION = "v0.12.1";
+static const char* VORTEX_VERSION = "v0.13.0";
 
 static const int PALETTE_COUNT = 10;
 static const ccColor3B PALETTE[PALETTE_COUNT] = {
@@ -180,22 +180,26 @@ static ccColor4F whiteA(float a) {
 }
 
 // The tabs on the left, then the pages opened by a tile's "..." button.
-static const int TAB_COUNT = 5;
-enum Page { PAGE_PLAYER, PAGE_LEVEL, PAGE_PRACTICE, PAGE_MACRO, PAGE_SETTINGS, PAGE_SPEED, PAGE_CPS, PAGE_COUNT };
+static const int TAB_COUNT = 6;
+enum Page {
+	PAGE_CHEATS, PAGE_VISUAL, PAGE_PRACTICE, PAGE_INTERFACE, PAGE_MACRO, PAGE_SETTINGS,
+	PAGE_SPEED, PAGE_CPS, PAGE_COUNT
+};
 
 static const char* PAGE_TITLES[PAGE_COUNT] = {
-	"Player", "Level", "Practice", "Macro", "Settings", "Speed", "Autoclick"
+	"Cheats", "Visual", "Practice", "Interface", "Macro", "Settings", "Speed", "Autoclick"
 };
 static const char* PAGE_HINTS[PAGE_COUNT] = {
-	"Cheats and comfort", "How the level looks", "Training tools", "Record and replay",
-	"Look of the menu", "From 0.01x to 10x", "Clicks per second"
+	"Game advantages", "Icon, level and effects", "Training tools", "Labels and buttons",
+	"Record and replay", "Look of the menu", "From 0.01x to 10x", "Clicks per second"
 };
 
 // every tile of the menu
 enum Tile {
-	TILE_NOCLIP, TILE_SPEED, TILE_AUTOCLICK, TILE_RESPAWN, TILE_EXIT,
-	TILE_LAYOUT, TILE_HITBOXES, TILE_WAVE, TILE_ATTEMPTS, TILE_MARKERS, TILE_TESTMODE, TILE_FPS,
-	TILE_TRAJECTORY, TILE_LINE, TILE_STEPPER,
+	TILE_NOCLIP, TILE_SPEED, TILE_AUTOCLICK,
+	TILE_LAYOUT, TILE_WAVE, TILE_RAINBOW, TILE_DEATH, TILE_PARTICLES, TILE_EFFECTS, TILE_SHAKE, TILE_PULSE,
+	TILE_STEPPER, TILE_HITBOXES, TILE_TRAJECTORY, TILE_LINE, TILE_RESPAWN,
+	TILE_ATTEMPTS, TILE_MARKERS, TILE_TESTMODE, TILE_FPS, TILE_EXIT,
 	TILE_RECORD, TILE_PLAY, TILE_SAVE, TILE_GDR, TILE_LOAD,
 	TILE_ANIMATION, TILE_COUNT
 };
@@ -405,7 +409,7 @@ protected:
 		return LEFT + TILE_W / 2.f + (TILE_W + 6.f) * static_cast<float>(col);
 	}
 	static float tabY(int i) {
-		return 202.f - 36.f * static_cast<float>(i);
+		return 208.f - 32.f * static_cast<float>(i);
 	}
 
 	CCLayerGradient* m_gradA = nullptr;
@@ -424,7 +428,7 @@ protected:
 	CCLabelBMFont* m_macroName = nullptr;
 	std::vector<std::string> m_macros;
 	int m_macroIndex = 0;
-	int m_page = PAGE_PLAYER;
+	int m_page = PAGE_CHEATS;
 	float m_time = 0.f;
 
 	bool init() {
@@ -437,9 +441,10 @@ protected:
 		this->buildHeader();
 		this->buildTabs();
 		for (int i = 0; i < PAGE_COUNT; i++) this->makePage(i);
-		this->buildPlayerPage();
-		this->buildLevelPage();
+		this->buildCheatsPage();
+		this->buildVisualPage();
 		this->buildPracticePage();
+		this->buildInterfacePage();
 		this->buildMacroPage();
 		this->buildSettingsPage();
 		this->buildSpeedPage();
@@ -448,7 +453,7 @@ protected:
 		this->applyColors();
 		this->refreshTiles();
 		this->refreshMarkers();
-		this->showPage(PAGE_PLAYER, false);
+		this->showPage(PAGE_CHEATS, false);
 		this->scheduleUpdate();
 		return true;
 	}
@@ -507,7 +512,7 @@ protected:
 	// everything that depends on the two chosen colors
 	void applyColors() {
 		this->applyBackground();
-		redraw(m_selector, 84.f, 30.f, 9.f, whiteA(0.24f), 0.5f, whiteA(0.5f));
+		redraw(m_selector, 84.f, 28.f, 9.f, whiteA(0.24f), 0.5f, whiteA(0.5f));
 	}
 
 	void applyBackground() {
@@ -626,9 +631,9 @@ protected:
 		m_mainLayer->addChild(m_selector, -1);
 
 		for (int i = 0; i < TAB_COUNT; i++) {
-			auto node = boxNode(84.f, 30.f);
+			auto node = boxNode(84.f, 28.f);
 			auto label = uiLabel(PAGE_TITLES[i], 0.72f);
-			label->setPosition(ccp(42.f, 15.f));
+			label->setPosition(ccp(42.f, 14.f));
 			node->addChild(label);
 			m_tabLabels[i] = label;
 
@@ -667,11 +672,11 @@ protected:
 		m_hint->setScale(0.6f);
 		if (page == PAGE_MACRO) this->refreshStatus();
 
-		// a "..." page belongs to the Player tab
-		int tab = page < TAB_COUNT ? page : PAGE_PLAYER;
+		// a "..." page belongs to the Cheats tab
+		int tab = page < TAB_COUNT ? page : PAGE_CHEATS;
 		for (int i = 0; i < TAB_COUNT; i++) m_tabLabels[i]->setOpacity(i == tab ? 255 : 150);
 
-		CCPoint target = ccp(56.f - 42.f, tabY(tab) - 15.f);
+		CCPoint target = ccp(56.f - 42.f, tabY(tab) - 14.f);
 		m_selector->stopAllActions();
 		if (animate) {
 			m_selector->runAction(CCEaseExponentialOut::create(CCMoveTo::create(0.3f, target)));
@@ -695,7 +700,7 @@ protected:
 	}
 
 	void onBack(CCObject*) {
-		this->showPage(PAGE_PLAYER, true);
+		this->showPage(PAGE_CHEATS, true);
 	}
 
 	// ----- tiles -----
@@ -757,6 +762,12 @@ protected:
 			case TILE_TESTMODE: return opt("hide-testmode");
 			case TILE_FPS: return opt("fps");
 			case TILE_TRAJECTORY: return opt("trajectory");
+			case TILE_RAINBOW: return opt("rainbow");
+			case TILE_DEATH: return opt("no-death");
+			case TILE_PARTICLES: return opt("no-particles");
+			case TILE_EFFECTS: return opt("no-effects");
+			case TILE_SHAKE: return opt("no-shake");
+			case TILE_PULSE: return opt("no-pulse");
 			case TILE_STEPPER: return opt("frame-step");
 			case TILE_RECORD: return macro::isRecording();
 			case TILE_PLAY: return macro::isPlaying();
@@ -782,6 +793,12 @@ protected:
 			case TILE_TESTMODE: return "Testmode label";
 			case TILE_FPS: return "Frames per second";
 			case TILE_TRAJECTORY: return "Path preview";
+			case TILE_RAINBOW: return "Changing colors";
+			case TILE_DEATH: return "No explosion";
+			case TILE_PARTICLES: return "Hide particles";
+			case TILE_EFFECTS: return "Circles and flashes";
+			case TILE_SHAKE: return "Still camera";
+			case TILE_PULSE: return "No music pulsing";
 			case TILE_LINE: return LENGTHS[std::clamp(Mod::get()->getSavedValue<int>("traj-len", 1), 0, 2)];
 			case TILE_STEPPER: return "Stop and Step";
 			case TILE_RECORD: return "Also in practice";
@@ -842,6 +859,12 @@ protected:
 			case TILE_TESTMODE: this->flipOpt("hide-testmode"); break;
 			case TILE_FPS: this->flipOpt("fps"); break;
 			case TILE_TRAJECTORY: this->flipOpt("trajectory"); break;
+			case TILE_RAINBOW: this->flipOpt("rainbow"); break;
+			case TILE_DEATH: this->flipOpt("no-death"); break;
+			case TILE_PARTICLES: this->flipOpt("no-particles"); break;
+			case TILE_EFFECTS: this->flipOpt("no-effects"); break;
+			case TILE_SHAKE: this->flipOpt("no-shake"); break;
+			case TILE_PULSE: this->flipOpt("no-pulse"); break;
 			case TILE_LINE: {
 				int length = std::clamp(Mod::get()->getSavedValue<int>("traj-len", 1), 0, 2);
 				Mod::get()->setSavedValue<int>("traj-len", (length + 1) % 3);
@@ -881,28 +904,37 @@ protected:
 
 	// ----- pages -----
 
-	void buildPlayerPage() {
-		this->addTile(PAGE_PLAYER, 0, 0, TILE_NOCLIP, "Noclip");
-		this->addTile(PAGE_PLAYER, 0, 1, TILE_SPEED, "Speed", PAGE_SPEED);
-		this->addTile(PAGE_PLAYER, 1, 0, TILE_AUTOCLICK, "Autoclick", PAGE_CPS);
-		this->addTile(PAGE_PLAYER, 1, 1, TILE_RESPAWN, "Quick respawn");
-		this->addTile(PAGE_PLAYER, 2, 0, TILE_EXIT, "Confirm exit");
+	void buildCheatsPage() {
+		this->addTile(PAGE_CHEATS, 0, 0, TILE_NOCLIP, "Noclip");
+		this->addTile(PAGE_CHEATS, 0, 1, TILE_SPEED, "Speed", PAGE_SPEED);
+		this->addTile(PAGE_CHEATS, 1, 0, TILE_AUTOCLICK, "Autoclick", PAGE_CPS);
 	}
 
-	void buildLevelPage() {
-		this->addTile(PAGE_LEVEL, 0, 0, TILE_LAYOUT, "Layout mode");
-		this->addTile(PAGE_LEVEL, 0, 1, TILE_HITBOXES, "Hitboxes");
-		this->addTile(PAGE_LEVEL, 1, 0, TILE_WAVE, "Wave trail");
-		this->addTile(PAGE_LEVEL, 1, 1, TILE_ATTEMPTS, "Hide attempts");
-		this->addTile(PAGE_LEVEL, 2, 0, TILE_MARKERS, "No death markers");
-		this->addTile(PAGE_LEVEL, 2, 1, TILE_TESTMODE, "Hide testmode");
-		this->addTile(PAGE_LEVEL, 3, 0, TILE_FPS, "FPS counter");
+	void buildVisualPage() {
+		this->addTile(PAGE_VISUAL, 0, 0, TILE_LAYOUT, "Layout mode");
+		this->addTile(PAGE_VISUAL, 0, 1, TILE_RAINBOW, "Rainbow icon");
+		this->addTile(PAGE_VISUAL, 1, 0, TILE_WAVE, "Wave trail");
+		this->addTile(PAGE_VISUAL, 1, 1, TILE_DEATH, "No death effect");
+		this->addTile(PAGE_VISUAL, 2, 0, TILE_PARTICLES, "No particles");
+		this->addTile(PAGE_VISUAL, 2, 1, TILE_EFFECTS, "No effects");
+		this->addTile(PAGE_VISUAL, 3, 0, TILE_SHAKE, "No shake");
+		this->addTile(PAGE_VISUAL, 3, 1, TILE_PULSE, "No pulse");
 	}
 
 	void buildPracticePage() {
 		this->addTile(PAGE_PRACTICE, 0, 0, TILE_STEPPER, "Frame stepper");
-		this->addTile(PAGE_PRACTICE, 0, 1, TILE_TRAJECTORY, "Trajectory");
-		this->addTile(PAGE_PRACTICE, 1, 0, TILE_LINE, "Line length");
+		this->addTile(PAGE_PRACTICE, 0, 1, TILE_HITBOXES, "Hitboxes");
+		this->addTile(PAGE_PRACTICE, 1, 0, TILE_TRAJECTORY, "Trajectory");
+		this->addTile(PAGE_PRACTICE, 1, 1, TILE_LINE, "Line length");
+		this->addTile(PAGE_PRACTICE, 2, 0, TILE_RESPAWN, "Quick respawn");
+	}
+
+	void buildInterfacePage() {
+		this->addTile(PAGE_INTERFACE, 0, 0, TILE_ATTEMPTS, "Hide attempts");
+		this->addTile(PAGE_INTERFACE, 0, 1, TILE_TESTMODE, "Hide testmode");
+		this->addTile(PAGE_INTERFACE, 1, 0, TILE_MARKERS, "No death markers");
+		this->addTile(PAGE_INTERFACE, 1, 1, TILE_FPS, "FPS counter");
+		this->addTile(PAGE_INTERFACE, 2, 0, TILE_EXIT, "Confirm exit");
 	}
 
 	void buildMacroPage() {
