@@ -60,14 +60,6 @@ static float realDt(float dt) {
 	return scale > 0.0001f ? dt / scale : dt;
 }
 
-// Simple on/off options of the Visual and Utilities tabs.
-static const int TOGGLE_COUNT = 11;
-static const char* TOGGLE_NAMES[TOGGLE_COUNT] = {
-	"hide-attempts", "hitboxes", "fps", "confirm-exit",
-	"no-markers", "hide-testmode", "quick-respawn", "autoclick", "trajectory",
-	"frame-step", "layout"
-};
-
 // Autoclick rates (clicks per second)
 static const int CPS_VALUES[] = {1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 30};
 static const int CPS_COUNT = sizeof(CPS_VALUES) / sizeof(CPS_VALUES[0]);
@@ -118,7 +110,7 @@ class $modify(VortexSpeed, CCScheduler) {
 // ---------------------------------------------------------------
 
 static const float PI_F = 3.14159265f;
-static const char* VORTEX_VERSION = "v0.11.3";
+static const char* VORTEX_VERSION = "v0.12.1";
 
 static const int PALETTE_COUNT = 10;
 static const ccColor3B PALETTE[PALETTE_COUNT] = {
@@ -187,14 +179,26 @@ static ccColor4F whiteA(float a) {
 	return ccc4f(a, a, a, a);
 }
 
-static const int TAB_COUNT = 7;
-static const char* TAB_NAMES[TAB_COUNT] = {"Cheats", "Utilities", "Visual", "Macro", "Practice", "Settings", "Level"};
-// "Level" is shown fourth, between Visual and Macro
-static const float TAB_Y[TAB_COUNT] = {188.f, 161.f, 134.f, 80.f, 53.f, 26.f, 107.f};
+// The tabs on the left, then the pages opened by a tile's "..." button.
+static const int TAB_COUNT = 5;
+enum Page { PAGE_PLAYER, PAGE_LEVEL, PAGE_PRACTICE, PAGE_MACRO, PAGE_SETTINGS, PAGE_SPEED, PAGE_CPS, PAGE_COUNT };
 
-static float swatchX(int i) {
-	return -52.f + 22.f * static_cast<float>(i);
-}
+static const char* PAGE_TITLES[PAGE_COUNT] = {
+	"Player", "Level", "Practice", "Macro", "Settings", "Speed", "Autoclick"
+};
+static const char* PAGE_HINTS[PAGE_COUNT] = {
+	"Cheats and comfort", "How the level looks", "Training tools", "Record and replay",
+	"Look of the menu", "From 0.01x to 10x", "Clicks per second"
+};
+
+// every tile of the menu
+enum Tile {
+	TILE_NOCLIP, TILE_SPEED, TILE_AUTOCLICK, TILE_RESPAWN, TILE_EXIT,
+	TILE_LAYOUT, TILE_HITBOXES, TILE_WAVE, TILE_ATTEMPTS, TILE_MARKERS, TILE_TESTMODE, TILE_FPS,
+	TILE_TRAJECTORY, TILE_LINE, TILE_STEPPER,
+	TILE_RECORD, TILE_PLAY, TILE_SAVE, TILE_GDR, TILE_LOAD,
+	TILE_ANIMATION, TILE_COUNT
+};
 
 // ---------------------------------------------------------------
 // Spring button: grows under the finger, bounces back, leans towards the finger
@@ -348,75 +352,108 @@ public:
 // The menu popup
 // ---------------------------------------------------------------
 
+// Text in the mod's own smooth font.
+static CCLabelBMFont* uiLabel(char const* text, float scale) {
+	auto label = CCLabelBMFont::create(text, "ui.fnt"_spr);
+	if (!label) label = CCLabelBMFont::create(text, "chatFont.fnt");
+	label->setScale(scale);
+	return label;
+}
+
+// draw nodes want colors already multiplied by their alpha
+static ccColor4F tint(ccColor3B c, float a) {
+	return ccc4f(c.r / 255.f * a, c.g / 255.f * a, c.b / 255.f * a, a);
+}
+
+static CCNode* boxNode(float w, float h) {
+	auto node = CCNode::create();
+	node->setContentSize(CCSize(w, h));
+	node->setAnchorPoint(ccp(0.5f, 0.5f));
+	node->ignoreAnchorPointForPosition(false);
+	return node;
+}
+
+static void redraw(CCDrawNode* d, float w, float h, float r, ccColor4F fill, float bw, ccColor4F border) {
+	d->clear();
+	auto pts = roundedRect(w, h, r);
+	d->drawPolygon(pts.data(), static_cast<unsigned int>(pts.size()), fill, bw, border);
+}
+
 class CheatMenuPopup : public Popup {
 protected:
-	static constexpr float W = 400.f;
-	static constexpr float H = 250.f;
-	static constexpr float TAB_W = 90.f;
-	static constexpr float TAB_H = 25.f;
-	static constexpr float TAB_CX = 65.f;
-	static constexpr float CX = 55.f;    // content area center (offset from window center)
-	static constexpr float CY = -13.f;
-	static constexpr float CARD_W = 246.f;
-	static constexpr float CARD_H = 40.f;
+	static constexpr float W = 420.f;
+	static constexpr float H = 270.f;
+	// the area right of the tabs
+	static constexpr float LEFT = 112.f;
+	static constexpr float WIDTH = 298.f;
+	static constexpr float TILE_W = 146.f;
+	static constexpr float TILE_H = 50.f;
+	static constexpr float MORE_W = 32.f;  // the "..." part of a tile
 
-	static float rowY(int i) {
-		return CY + 70.f - 46.f * static_cast<float>(i);
+	struct TileView {
+		CCDrawNode* bg = nullptr;
+		CCDrawNode* dot = nullptr;
+		CCLabelBMFont* sub = nullptr;
+		CCNode* button = nullptr;
+		float width = 0.f;
+	};
+
+	static float rowY(int row) {
+		return H - 46.f - TILE_H / 2.f - 56.f * static_cast<float>(row);
+	}
+	static float colX(int col) {
+		return LEFT + TILE_W / 2.f + (TILE_W + 6.f) * static_cast<float>(col);
+	}
+	static float tabY(int i) {
+		return 202.f - 36.f * static_cast<float>(i);
 	}
 
 	CCLayerGradient* m_gradA = nullptr;
 	CCLayerGradient* m_gradB = nullptr;
 	CCMenu* m_springMenu = nullptr;
-	CCNode* m_tabs[TAB_COUNT] = {};
+	CCNode* m_pages[PAGE_COUNT] = {};
+	CCMenu* m_menus[PAGE_COUNT] = {};
 	CCLabelBMFont* m_tabLabels[TAB_COUNT] = {};
-	CCDrawNode* m_tabBg[TAB_COUNT] = {};
 	CCDrawNode* m_selector = nullptr;
+	CCLabelBMFont* m_title = nullptr;
+	CCLabelBMFont* m_hint = nullptr;
+	TileView m_tiles[TILE_COUNT];
 	CCDrawNode* m_markers[2] = {};
-	CCDrawNode* m_noclipTrack = nullptr;
-	CCDrawNode* m_noclipKnob = nullptr;
-	CCDrawNode* m_animTrack = nullptr;
-	CCDrawNode* m_animKnob = nullptr;
-	CCDrawNode* m_togTrack[TOGGLE_COUNT] = {};
-	CCDrawNode* m_togKnob[TOGGLE_COUNT] = {};
 	TextInput* m_speedInput = nullptr;
 	CCLabelBMFont* m_cpsLabel = nullptr;
-	CCLabelBMFont* m_waveLabel = nullptr;
-	CCLabelBMFont* m_lineLabel = nullptr;
-	CCLabelBMFont* m_macroStatus = nullptr;
 	CCLabelBMFont* m_macroName = nullptr;
-	CCDrawNode* m_recTrack = nullptr;
-	CCDrawNode* m_recKnob = nullptr;
-	CCDrawNode* m_playTrack = nullptr;
-	CCDrawNode* m_playKnob = nullptr;
 	std::vector<std::string> m_macros;
 	int m_macroIndex = 0;
+	int m_page = PAGE_PLAYER;
 	float m_time = 0.f;
 
 	bool init() {
 		if (!Popup::init(W, H)) return false;
 
 		this->setID("vortex-popup"_spr);
+		m_macros = macro::list();
 
 		this->buildBackground();
-		this->buildSpringMenu();
 		this->buildHeader();
-		this->buildTabBar();
-		this->buildCheatsTab();
-		this->buildUtilitiesTab();
-		this->buildVisualTab();
-		this->buildMacroTab();
-		this->buildPracticeTab();
-		this->buildSettingsTab();
-		this->buildLevelTab();
+		this->buildTabs();
+		for (int i = 0; i < PAGE_COUNT; i++) this->makePage(i);
+		this->buildPlayerPage();
+		this->buildLevelPage();
+		this->buildPracticePage();
+		this->buildMacroPage();
+		this->buildSettingsPage();
+		this->buildSpeedPage();
+		this->buildCpsPage();
 
-		this->selectTab(0, false);
+		this->applyColors();
+		this->refreshTiles();
 		this->refreshMarkers();
-		this->applyBackground();
+		this->showPage(PAGE_PLAYER, false);
 		this->scheduleUpdate();
 		return true;
 	}
 
-	// ----- window background -----
+	// ----- background: two colors shimmering in different directions -----
 
 	void buildBackground() {
 		m_bgSprite->setVisible(false);
@@ -432,7 +469,6 @@ protected:
 			m_mainLayer->addChild(shadow, -5);
 		}
 
-		// rounded clip with the animated gradient inside
 		auto stencil = makeRoundedNode(W, H, 16.f, ccc4f(1.f, 1.f, 1.f, 1.f), 0.f, NO_BORDER);
 		auto clip = CCClippingNode::create(stencil);
 		m_mainLayer->addChild(clip, -4);
@@ -452,24 +488,26 @@ protected:
 		sheen->setVector(ccp(0.f, -1.f));
 		clip->addChild(sheen, 2);
 
-		auto dim = CCLayerColor::create(ccc4(0, 0, 0, 38), W, H);
-		clip->addChild(dim, 3);
+		clip->addChild(CCLayerColor::create(ccc4(0, 0, 0, 38), W, H), 3);
 
 		// thin outline around the window
-		auto border = makeRoundedNode(
-			W, H, 16.f, ccc4f(0.f, 0.f, 0.f, 0.f), 0.6f, whiteA(0.5f)
-		);
-		m_mainLayer->addChild(border, -3);
+		m_mainLayer->addChild(makeRoundedNode(W, H, 16.f, ccc4f(0.f, 0.f, 0.f, 0.f), 0.6f, whiteA(0.5f)), -3);
 
-		// side panels
-		this->addPanel(14.f, 14.f, 102.f, 196.f, 0.34f);
-		this->addPanel(124.f, 14.f, 262.f, 196.f, 0.24f);
+		// dark panels under the tabs and the tiles
+		this->addPanel(8.f, 8.f, 96.f, H - 16.f, 0.34f);
+		this->addPanel(LEFT - 5.f, 3.f, WIDTH + 10.f, 225.f, 0.24f);
 	}
 
 	void addPanel(float x, float y, float w, float h, float alpha) {
 		auto p = makeRoundedNode(w, h, 12.f, ccc4f(0.f, 0.f, 0.f, alpha), 0.f, NO_BORDER);
 		p->setPosition(ccp(x, y));
 		m_mainLayer->addChild(p, -2);
+	}
+
+	// everything that depends on the two chosen colors
+	void applyColors() {
+		this->applyBackground();
+		redraw(m_selector, 84.f, 30.f, 9.f, whiteA(0.24f), 0.5f, whiteA(0.5f));
 	}
 
 	void applyBackground() {
@@ -479,8 +517,6 @@ protected:
 		if (!isAnimated()) {
 			m_gradA->setStartColor(c1);
 			m_gradA->setEndColor(c2);
-			m_gradA->setStartOpacity(255);
-			m_gradA->setEndOpacity(255);
 			m_gradA->setVector(ccp(0.f, -1.f));
 			m_gradB->setVisible(false);
 			return;
@@ -491,8 +527,6 @@ protected:
 
 		m_gradA->setStartColor(lerpColor(c1, c2, s));
 		m_gradA->setEndColor(lerpColor(c2, c1, s));
-		m_gradA->setStartOpacity(255);
-		m_gradA->setEndOpacity(255);
 		m_gradA->setVector(ccp(std::cos(t * 0.45f), std::sin(t * 0.45f)));
 
 		float a = -t * 0.3f + 1.0f;
@@ -507,80 +541,105 @@ protected:
 
 	void update(float dt) override {
 		// Keep the animation speed steady even when speedhack is on.
-		dt = realDt(dt);
-		m_time += dt;
-		this->applyBackground();
-		if (m_macroStatus) m_macroStatus->setString(macro::status().c_str());
+		m_time += realDt(dt);
+		if (isAnimated()) this->applyBackground();
+		if (m_page == PAGE_MACRO) this->refreshStatus();
 	}
 
-	// menu for the tab and close buttons (they animate like the rest)
-	void buildSpringMenu() {
+	// only touches the label when the text really changed
+	void refreshStatus() {
+		std::string status = macro::status();
+		if (status == m_hint->getString()) return;
+		m_hint->setString(status.c_str());
+		m_hint->limitLabelWidth(250.f, 0.6f, 0.2f);
+	}
+
+	// ----- header and tabs -----
+
+	CCNode* roundButton(char const* text, float w, float h, float textScale) {
+		auto node = boxNode(w, h);
+		node->addChild(makeRoundedNode(w, h, 9.f, whiteA(0.09f), 0.5f, whiteA(0.16f)));
+		auto label = uiLabel(text, textScale);
+		label->setPosition(ccp(w / 2.f, h / 2.f));
+		node->addChild(label, 1);
+		return node;
+	}
+
+	SpringButton* addButton(CCMenu* menu, CCNode* visual, CCPoint pos, SEL_MenuHandler cb, int tag = 0, float grow = 1.1f) {
+		auto button = SpringButton::create(visual, this, cb, grow);
+		button->setTag(tag);
+		button->setPosition(pos);
+		menu->addChild(button);
+		return button;
+	}
+
+	void buildHeader() {
 		m_springMenu = SpringMenu::create();
 		m_springMenu->setContentSize(CCSize(W, H));
 		m_springMenu->setAnchorPoint(ccp(0.5f, 0.5f));
 		m_springMenu->ignoreAnchorPointForPosition(false);
 		m_springMenu->setPosition(ccp(W / 2.f, H / 2.f));
 		m_mainLayer->addChild(m_springMenu, 5);
-	}
 
-	// ----- header -----
-
-	CCLabelBMFont* addText(CCNode* parent, const char* text, CCPoint off, float scale, bool left, GLubyte opacity = 255, const char* font = "chatFont.fnt") {
-		auto label = CCLabelBMFont::create(text, font);
-		label->setScale(scale);
-		label->setOpacity(opacity);
-		if (left) label->setAnchorPoint(ccp(0.f, 0.5f));
-		parent->addChildAtPosition(label, Anchor::Center, off);
-		return label;
-	}
-
-	void buildHeader() {
 		auto logo = CCSprite::create("bubble.png"_spr);
 		if (logo) {
-			logo->setScale(26.f / logo->getContentSize().width);
-			logo->setPosition(ccp(30.f, 231.f));
+			logo->setScale(24.f / logo->getContentSize().width);
+			logo->setPosition(ccp(27.f, H - 27.f));
 			m_mainLayer->addChild(logo, 1);
 		}
 
-		auto title = CCLabelBMFont::create("Vortex", "bigFont.fnt");
-		title->setScale(0.5f);
-		title->setAnchorPoint(ccp(0.f, 0.5f));
-		title->setPosition(ccp(48.f, 232.f));
-		m_mainLayer->addChild(title, 1);
+		auto name = uiLabel("Vortex", 0.85f);
+		name->setAnchorPoint(ccp(0.f, 0.5f));
+		name->setPosition(ccp(43.f, H - 27.f));
+		m_mainLayer->addChild(name, 1);
 
-		auto ver = CCLabelBMFont::create(VORTEX_VERSION, "chatFont.fnt");
-		ver->setScale(0.5f);
-		ver->setOpacity(150);
-		ver->setAnchorPoint(ccp(1.f, 0.5f));
-		ver->setPosition(ccp(W - 50.f, 232.f));
-		m_mainLayer->addChild(ver, 1);
+		auto version = uiLabel(VORTEX_VERSION, 0.55f);
+		version->setOpacity(170);
+		version->setPosition(ccp(56.f, 19.f));
+		m_mainLayer->addChild(version, 1);
+
+		m_title = uiLabel("", 1.f);
+		m_title->setAnchorPoint(ccp(0.f, 0.5f));
+		m_title->setPosition(ccp(LEFT + 2.f, H - 18.f));
+		m_mainLayer->addChild(m_title, 1);
+
+		m_hint = uiLabel("", 0.6f);
+		m_hint->setOpacity(215);
+		m_hint->setAnchorPoint(ccp(0.f, 0.5f));
+		m_hint->setPosition(ccp(LEFT + 2.f, H - 35.f));
+		m_mainLayer->addChild(m_hint, 1);
 
 		// our own close button instead of the green one from the game
 		m_closeBtn->setVisible(false);
-
-		auto closeNode = CCNode::create();
-		closeNode->setContentSize(CCSize(24.f, 24.f));
-		closeNode->setAnchorPoint(ccp(0.5f, 0.5f));
-		closeNode->ignoreAnchorPointForPosition(false);
-		closeNode->addChild(makeRoundedNode(24.f, 24.f, 8.f, whiteA(0.20f), 0.6f, whiteA(0.45f)));
-		auto x = CCLabelBMFont::create("x", "bigFont.fnt");
-		x->setScale(0.5f);
-		x->setPosition(ccp(12.f, 12.f));
-		closeNode->addChild(x, 1);
-
-		auto closeBtn = SpringButton::create(
-			closeNode, this, menu_selector(CheatMenuPopup::onCloseBtn), 1.18f
+		this->addButton(
+			m_springMenu, this->roundButton("X", 26.f, 26.f, 0.8f), ccp(W - 23.f, H - 23.f),
+			menu_selector(CheatMenuPopup::onCloseBtn), 0, 1.18f
 		);
-		m_springMenu->addChildAtPosition(closeBtn, Anchor::Center, ccp(W / 2.f - 26.f, 231.f - H / 2.f));
 	}
 
 	void onCloseBtn(CCObject* sender) {
 		this->onClose(sender);
 	}
 
-	// ----- tabs (left column) -----
+	void buildTabs() {
+		m_selector = CCDrawNode::create();
+		m_mainLayer->addChild(m_selector, -1);
 
-	CCNode* makeTab(int index, CCMenu*& menuOut) {
+		for (int i = 0; i < TAB_COUNT; i++) {
+			auto node = boxNode(84.f, 30.f);
+			auto label = uiLabel(PAGE_TITLES[i], 0.72f);
+			label->setPosition(ccp(42.f, 15.f));
+			node->addChild(label);
+			m_tabLabels[i] = label;
+
+			this->addButton(
+				m_springMenu, node, ccp(56.f, tabY(i)),
+				menu_selector(CheatMenuPopup::onTab), i
+			);
+		}
+	}
+
+	void makePage(int index) {
 		auto node = CCNode::create();
 		node->setContentSize(CCSize(W, H));
 		node->setAnchorPoint(ccp(0.5f, 0.5f));
@@ -595,414 +654,283 @@ protected:
 		node->addChild(menu, 2);
 
 		m_mainLayer->addChild(node, 1);
-		m_tabs[index] = node;
-		menuOut = menu;
-		return node;
+		m_pages[index] = node;
+		m_menus[index] = menu;
 	}
 
-	void buildTabBar() {
-		// the sliding highlight
-		m_selector = makeRoundedNode(TAB_W, TAB_H, 10.f, ccc4f(0.80f, 0.74f, 1.f, 1.f), 0.f, NO_BORDER);
-		m_mainLayer->addChild(m_selector, -1);
+	void showPage(int page, bool animate) {
+		m_page = page;
+		for (int i = 0; i < PAGE_COUNT; i++) m_pages[i]->setVisible(i == page);
 
-		// labels + touch areas
-		for (int i = 0; i < TAB_COUNT; i++) {
-			auto node = CCNode::create();
-			node->setContentSize(CCSize(TAB_W, TAB_H));
-			node->setAnchorPoint(ccp(0.5f, 0.5f));
-			node->ignoreAnchorPointForPosition(false);
+		m_title->setString(PAGE_TITLES[page]);
+		m_hint->setString(PAGE_HINTS[page]);
+		m_hint->setScale(0.6f);
+		if (page == PAGE_MACRO) this->refreshStatus();
 
-			// resting pill; hidden on the selected tab, where the highlight shows instead
-			m_tabBg[i] = makeRoundedNode(
-				TAB_W, TAB_H, 10.f, ccc4f(0.f, 0.f, 0.f, 0.30f), 0.6f, whiteA(0.30f)
-			);
-			node->addChild(m_tabBg[i]);
+		// a "..." page belongs to the Player tab
+		int tab = page < TAB_COUNT ? page : PAGE_PLAYER;
+		for (int i = 0; i < TAB_COUNT; i++) m_tabLabels[i]->setOpacity(i == tab ? 255 : 150);
 
-			auto label = CCLabelBMFont::create(TAB_NAMES[i], "chatFont.fnt");
-			label->setScale(0.72f);
-			label->setPosition(ccp(TAB_W / 2.f, TAB_H / 2.f));
-			node->addChild(label, 1);
-			m_tabLabels[i] = label;
-
-			auto btn = SpringButton::create(
-				node, this, menu_selector(CheatMenuPopup::onTab), 1.1f
-			);
-			btn->setTag(i);
-			m_springMenu->addChildAtPosition(
-				btn, Anchor::Center, ccp(TAB_CX - W / 2.f, TAB_Y[i] - H / 2.f)
-			);
-		}
-	}
-
-	void selectTab(int i, bool animate) {
-		for (int k = 0; k < TAB_COUNT; k++) {
-			m_tabs[k]->setVisible(k == i);
-			m_tabBg[k]->setVisible(k != i);
-			m_tabLabels[k]->setColor(k == i ? ccColor3B{36, 20, 86} : ccColor3B{240, 236, 255});
-		}
-		CCPoint target = ccp(TAB_CX - TAB_W / 2.f, TAB_Y[i] - TAB_H / 2.f);
+		CCPoint target = ccp(56.f - 42.f, tabY(tab) - 15.f);
 		m_selector->stopAllActions();
 		if (animate) {
-			m_selector->runAction(CCEaseExponentialOut::create(CCMoveTo::create(0.28f, target)));
+			m_selector->runAction(CCEaseExponentialOut::create(CCMoveTo::create(0.3f, target)));
 		} else {
 			m_selector->setPosition(target);
+		}
+
+		// the new page slides in from the right
+		auto node = m_pages[page];
+		node->stopAllActions();
+		node->setPosition(ccp(W / 2.f, H / 2.f));
+		if (animate) {
+			node->setPosition(ccp(W / 2.f + 16.f, H / 2.f));
+			node->runAction(CCEaseExponentialOut::create(CCMoveTo::create(0.3f, ccp(W / 2.f, H / 2.f))));
 		}
 	}
 
 	void onTab(CCObject* sender) {
-		this->selectTab(static_cast<CCNode*>(sender)->getTag(), true);
+		int tab = static_cast<CCNode*>(sender)->getTag();
+		if (tab != m_page) this->showPage(tab, true);
 	}
 
-	// ----- reusable widgets -----
-
-	void addCard(CCNode* parent, float cy) {
-		auto card = makeRoundedNode(CARD_W, CARD_H, 9.f, ccc4f(0.f, 0.f, 0.f, 0.30f), 0.6f, whiteA(0.20f));
-		card->setPosition(ccp(W / 2.f + CX - CARD_W / 2.f, H / 2.f + cy - CARD_H / 2.f));
-		parent->addChild(card);
+	void onBack(CCObject*) {
+		this->showPage(PAGE_PLAYER, true);
 	}
 
-	CCMenuItem* makeSwitch(bool on, SEL_MenuHandler cb, CCDrawNode** trackOut, CCDrawNode** knobOut) {
-		auto node = CCNode::create();
-		node->setContentSize(CCSize(40.f, 20.f));
-		node->setAnchorPoint(ccp(0.5f, 0.5f));
-		node->ignoreAnchorPointForPosition(false);
+	// ----- tiles -----
 
-		auto track = CCDrawNode::create();
-		node->addChild(track);
+	// A tile with a name and a line under it. With "more" set, a narrow "..." button
+	// on its right opens that page.
+	void addTile(int page, int row, int col, int tile, char const* title, int more = -1, float width = TILE_W) {
+		float main = more >= 0 ? width - MORE_W - 2.f : width;
+		float left = colX(col) - TILE_W / 2.f;
+		auto& view = m_tiles[tile];
+		view.width = main;
 
-		auto knob = makeRoundedNode(14.f, 14.f, 6.5f, ccc4f(1.f, 1.f, 1.f, 1.f), 0.f, NO_BORDER);
-		node->addChild(knob, 1);
+		auto node = boxNode(main, TILE_H);
+		view.bg = CCDrawNode::create();
+		node->addChild(view.bg);
 
-		*trackOut = track;
-		*knobOut = knob;
-		this->setSwitch(track, knob, on, false);
+		view.dot = makeRoundedNode(6.f, 6.f, 2.9f, ccc4f(1.f, 1.f, 1.f, 1.f), 0.f, NO_BORDER);
+		view.dot->setPosition(ccp(main - 14.f, TILE_H - 15.f));
+		node->addChild(view.dot, 1);
 
-		return SpringButton::create(node, this, cb, 1.14f);
-	}
+		auto name = uiLabel(title, 0.78f);
+		name->setAnchorPoint(ccp(0.f, 0.5f));
+		name->setPosition(ccp(11.f, 32.f));
+		name->limitLabelWidth(main - 28.f, 0.78f, 0.3f);
+		node->addChild(name, 1);
 
-	void setSwitch(CCDrawNode* track, CCDrawNode* knob, bool on, bool animate) {
-		track->clear();
-		auto pts = roundedRect(40.f, 20.f, 9.5f);
-		ccColor4F fill = on ? ccc4f(0.55f, 0.42f, 1.f, 1.f) : whiteA(0.16f);
-		track->drawPolygon(pts.data(), static_cast<unsigned int>(pts.size()), fill, 0.6f, whiteA(0.40f));
+		view.sub = uiLabel("", 0.56f);
+		view.sub->setOpacity(200);
+		view.sub->setAnchorPoint(ccp(0.f, 0.5f));
+		view.sub->setPosition(ccp(11.f, 15.f));
+		node->addChild(view.sub, 1);
 
-		// knob center is at x = 10 (off) or 30 (on); the node origin is its corner
-		CCPoint target = ccp((on ? 30.f : 10.f) - 7.f, 3.f);
-		knob->stopAllActions();
-		if (animate) {
-			knob->runAction(CCEaseExponentialOut::create(CCMoveTo::create(0.18f, target)));
-		} else {
-			knob->setPosition(target);
+		view.button = this->addButton(
+			m_menus[page], node, ccp(left + main / 2.f, rowY(row)),
+			menu_selector(CheatMenuPopup::onTile), tile, 1.05f
+		);
+
+		if (more >= 0) {
+			this->addButton(
+				m_menus[page], this->roundButton("...", MORE_W, TILE_H, 0.8f),
+				ccp(left + width - MORE_W / 2.f, rowY(row)),
+				menu_selector(CheatMenuPopup::onMore), more
+			);
 		}
 	}
 
-	CCMenuItem* makeSmallButton(const char* text, SEL_MenuHandler cb, float width = 26.f, float textScale = 0.7f) {
-		auto node = CCNode::create();
-		node->setContentSize(CCSize(width, 22.f));
-		node->setAnchorPoint(ccp(0.5f, 0.5f));
-		node->ignoreAnchorPointForPosition(false);
-
-		node->addChild(makeRoundedNode(width, 22.f, 8.f, whiteA(0.18f), 0.6f, whiteA(0.45f)));
-
-		auto label = CCLabelBMFont::create(text, "bigFont.fnt");
-		label->setScale(textScale);
-		label->setPosition(ccp(width / 2.f, 11.f));
-		node->addChild(label, 1);
-
-		return SpringButton::create(node, this, cb, 1.18f);
+	bool tileOn(int tile) {
+		switch (tile) {
+			case TILE_NOCLIP: return isNoclip();
+			case TILE_SPEED: return getSpeed() != 1.f;
+			case TILE_AUTOCLICK: return opt("autoclick");
+			case TILE_RESPAWN: return opt("quick-respawn");
+			case TILE_EXIT: return opt("confirm-exit");
+			case TILE_LAYOUT: return opt("layout");
+			case TILE_HITBOXES: return opt("hitboxes");
+			case TILE_WAVE: return waveMode() != 0;
+			case TILE_ATTEMPTS: return opt("hide-attempts");
+			case TILE_MARKERS: return opt("no-markers");
+			case TILE_TESTMODE: return opt("hide-testmode");
+			case TILE_FPS: return opt("fps");
+			case TILE_TRAJECTORY: return opt("trajectory");
+			case TILE_STEPPER: return opt("frame-step");
+			case TILE_RECORD: return macro::isRecording();
+			case TILE_PLAY: return macro::isPlaying();
+			case TILE_ANIMATION: return isAnimated();
+			default: return false;
+		}
 	}
 
-	// A card with a title, a description and an on/off switch bound to TOGGLE_NAMES[index].
-	void addToggleRow(CCNode* node, CCMenu* menu, float cy, int index, const char* title, const char* sub) {
-		this->addCard(node, cy);
-		this->addText(node, title, ccp(-58.f, cy + 8.f), 0.72f, true);
-		this->addText(node, sub, ccp(-58.f, cy - 8.f), 0.5f, true, 150);
-
-		auto sw = this->makeSwitch(
-			opt(TOGGLE_NAMES[index]), menu_selector(CheatMenuPopup::onToggle),
-			&m_togTrack[index], &m_togKnob[index]
-		);
-		sw->setTag(index);
-		menu->addChildAtPosition(sw, Anchor::Center, ccp(CX + 95.f, cy));
+	std::string tileText(int tile) {
+		static const char* LENGTHS[3] = {"Short", "Medium", "Long"};
+		bool on = this->tileOn(tile);
+		switch (tile) {
+			case TILE_NOCLIP: return on ? "No deaths" : "Off";
+			case TILE_SPEED: return fmt::format("x{:g}", getSpeed());
+			case TILE_AUTOCLICK: return fmt::format("{}, {} CPS", on ? "On" : "Off", CPS_VALUES[cpsIndex()]);
+			case TILE_RESPAWN: return "Restart at once";
+			case TILE_EXIT: return "Ask before leaving";
+			case TILE_LAYOUT: return "Re-enter the level";
+			case TILE_HITBOXES: return "Show outlines";
+			case TILE_WAVE: return WAVE_NAMES[waveMode()];
+			case TILE_ATTEMPTS: return "Attempt counter";
+			case TILE_MARKERS: return "Of past deaths";
+			case TILE_TESTMODE: return "Testmode label";
+			case TILE_FPS: return "Frames per second";
+			case TILE_TRAJECTORY: return "Path preview";
+			case TILE_LINE: return LENGTHS[std::clamp(Mod::get()->getSavedValue<int>("traj-len", 1), 0, 2)];
+			case TILE_STEPPER: return "Stop and Step";
+			case TILE_RECORD: return "Also in practice";
+			case TILE_PLAY: return "Current macro";
+			case TILE_SAVE: return "As .vrtx";
+			case TILE_GDR: return "Convert a file";
+			case TILE_LOAD: return "The one shown above";
+			case TILE_ANIMATION: return on ? "Moving colors" : "Still colors";
+			default: return "";
+		}
 	}
 
-	void onToggle(CCObject* sender) {
-		int i = static_cast<CCNode*>(sender)->getTag();
-		bool v = !opt(TOGGLE_NAMES[i]);
-		setOpt(TOGGLE_NAMES[i], v);
-		this->setSwitch(m_togTrack[i], m_togKnob[i], v, true);
+	// redraws every tile; only runs after a tap
+	void refreshTiles() {
+		for (int i = 0; i < TILE_COUNT; i++) {
+			auto& view = m_tiles[i];
+			if (!view.bg) continue;
+			bool on = this->tileOn(i);
+			redraw(
+				view.bg, view.width, TILE_H, 10.f,
+				on ? whiteA(0.30f) : ccc4f(0.f, 0.f, 0.f, 0.26f),
+				on ? 0.9f : 0.5f,
+				on ? whiteA(0.90f) : whiteA(0.18f)
+			);
+			view.dot->setVisible(on);
+			view.sub->setString(this->tileText(i).c_str());
+			view.sub->limitLabelWidth(view.width - 18.f, 0.56f, 0.2f);
+		}
 	}
 
-	// ----- tab: Cheats -----
-
-	void buildCheatsTab() {
-		CCMenu* menu = nullptr;
-		auto node = this->makeTab(0, menu);
-
-		float c1 = rowY(0);
-		float c2 = rowY(1);
-
-		this->addCard(node, c1);
-		this->addText(node, "Noclip", ccp(-58.f, c1 + 8.f), 0.72f, true);
-		this->addText(node, "Pass through obstacles", ccp(-58.f, c1 - 8.f), 0.5f, true, 150);
-		auto noclipSwitch = this->makeSwitch(
-			isNoclip(), menu_selector(CheatMenuPopup::onNoclip), &m_noclipTrack, &m_noclipKnob
-		);
-		menu->addChildAtPosition(noclipSwitch, Anchor::Center, ccp(CX + 95.f, c1));
-
-		this->addCard(node, c2);
-		this->addText(node, "Speed", ccp(-58.f, c2 + 8.f), 0.72f, true);
-		this->addText(node, "0.01 - 10, tap to type", ccp(-58.f, c2 - 8.f), 0.5f, true, 150);
-
-		auto minusBtn = this->makeSmallButton("-", menu_selector(CheatMenuPopup::onSpeedDown));
-		menu->addChildAtPosition(minusBtn, Anchor::Center, ccp(CX + 32.f, c2));
-
-		m_speedInput = TextInput::create(86.f, "1", "bigFont.fnt");
-		m_speedInput->setFilter("0123456789.,");
-		m_speedInput->setMaxCharCount(5);
-		m_speedInput->setScale(0.5f);
-		m_speedInput->setCallback([](std::string const& text) {
-			std::string value = text;
-			std::replace(value.begin(), value.end(), ',', '.');
-			float speed = std::strtof(value.c_str(), nullptr);
-			// ignore unfinished input such as "0."
-			if (speed > 0.f) applySpeed(speed);
-		});
-		node->addChildAtPosition(m_speedInput, Anchor::Center, ccp(CX + 67.f, c2));
-
-		auto plusBtn = this->makeSmallButton("+", menu_selector(CheatMenuPopup::onSpeedUp));
-		menu->addChildAtPosition(plusBtn, Anchor::Center, ccp(CX + 102.f, c2));
-		this->refreshSpeedInput();
-
-		this->addToggleRow(node, menu, rowY(2), 7, "Autoclick", "Click automatically in a level");
-
-		float c4 = rowY(3);
-		this->addCard(node, c4);
-		this->addText(node, "Click rate", ccp(-58.f, c4 + 8.f), 0.72f, true);
-		this->addText(node, "Clicks per second", ccp(-58.f, c4 - 8.f), 0.5f, true, 150);
-
-		auto cpsMinus = this->makeSmallButton("-", menu_selector(CheatMenuPopup::onCpsDown));
-		menu->addChildAtPosition(cpsMinus, Anchor::Center, ccp(CX + 32.f, c4));
-
-		m_cpsLabel = CCLabelBMFont::create("5", "goldFont.fnt");
-		m_cpsLabel->setScale(0.5f);
-		node->addChildAtPosition(m_cpsLabel, Anchor::Center, ccp(CX + 67.f, c4));
-
-		auto cpsPlus = this->makeSmallButton("+", menu_selector(CheatMenuPopup::onCpsUp));
-		menu->addChildAtPosition(cpsPlus, Anchor::Center, ccp(CX + 102.f, c4));
-		this->refreshCpsLabel();
+	void flipOpt(char const* name) {
+		setOpt(name, !opt(name));
 	}
 
-	void refreshCpsLabel() {
-		m_cpsLabel->setString(fmt::format("{}", CPS_VALUES[cpsIndex()]).c_str());
-	}
-
-	void onCpsDown(CCObject*) {
-		int i = cpsIndex();
-		if (i > 0) Mod::get()->setSavedValue<int>("cps-idx", i - 1);
-		this->refreshCpsLabel();
-	}
-
-	void onCpsUp(CCObject*) {
-		int i = cpsIndex();
-		if (i < CPS_COUNT - 1) Mod::get()->setSavedValue<int>("cps-idx", i + 1);
-		this->refreshCpsLabel();
-	}
-
-	void refreshSpeedInput() {
-		m_speedInput->setString(fmt::format("{:g}", getSpeed()));
-	}
-
-	void onNoclip(CCObject*) {
-		bool v = !isNoclip();
-		Mod::get()->setSavedValue<bool>("noclip", v);
-		this->setSwitch(m_noclipTrack, m_noclipKnob, v, true);
-	}
-
-	void onSpeedDown(CCObject*) {
-		float current = getSpeed();
-		for (int i = SPEED_COUNT - 1; i >= 0; i--) {
-			if (SPEEDS[i] < current - 0.001f) {
-				applySpeed(SPEEDS[i]);
+	void onTile(CCObject* sender) {
+		int tile = static_cast<CCNode*>(sender)->getTag();
+		switch (tile) {
+			case TILE_NOCLIP: Mod::get()->setSavedValue<bool>("noclip", !isNoclip()); break;
+			case TILE_SPEED: {
+				// a tap switches between normal speed and the last chosen one
+				if (getSpeed() != 1.f) {
+					Mod::get()->setSavedValue<float>("speed-last", getSpeed());
+					applySpeed(1.f);
+				} else {
+					applySpeed(Mod::get()->getSavedValue<float>("speed-last", 0.5f));
+				}
+				this->refreshSpeedInput();
 				break;
 			}
-		}
-		this->refreshSpeedInput();
-	}
-
-	void onSpeedUp(CCObject*) {
-		float current = getSpeed();
-		for (int i = 0; i < SPEED_COUNT; i++) {
-			if (SPEEDS[i] > current + 0.001f) {
-				applySpeed(SPEEDS[i]);
+			case TILE_AUTOCLICK: this->flipOpt("autoclick"); break;
+			case TILE_RESPAWN: this->flipOpt("quick-respawn"); break;
+			case TILE_EXIT: this->flipOpt("confirm-exit"); break;
+			case TILE_LAYOUT: this->flipOpt("layout"); break;
+			case TILE_HITBOXES: this->flipOpt("hitboxes"); break;
+			case TILE_WAVE: Mod::get()->setSavedValue<int>("wave-mode", (waveMode() + 1) % WAVE_COUNT); break;
+			case TILE_ATTEMPTS: this->flipOpt("hide-attempts"); break;
+			case TILE_MARKERS: this->flipOpt("no-markers"); break;
+			case TILE_TESTMODE: this->flipOpt("hide-testmode"); break;
+			case TILE_FPS: this->flipOpt("fps"); break;
+			case TILE_TRAJECTORY: this->flipOpt("trajectory"); break;
+			case TILE_LINE: {
+				int length = std::clamp(Mod::get()->getSavedValue<int>("traj-len", 1), 0, 2);
+				Mod::get()->setSavedValue<int>("traj-len", (length + 1) % 3);
 				break;
 			}
+			case TILE_STEPPER: this->flipOpt("frame-step"); break;
+			case TILE_RECORD: macro::setRecording(!macro::isRecording()); break;
+			case TILE_PLAY:
+				if (!macro::setPlaying(!macro::isPlaying())) this->notify("Record or load a macro first");
+				break;
+			case TILE_SAVE:
+				this->notify(macro::save());
+				m_macros = macro::list();
+				this->refreshMacroName();
+				break;
+			case TILE_GDR: this->importGdr(); break;
+			case TILE_LOAD:
+				if (!m_macros.empty()) this->notify(macro::load(m_macros[m_macroIndex]));
+				break;
+			case TILE_ANIMATION:
+				Mod::get()->setSavedValue<bool>("ui-anim", !isAnimated());
+				this->applyBackground();
+				break;
+			default: break;
 		}
-		this->refreshSpeedInput();
+		this->refreshTiles();
+		if (m_page == PAGE_MACRO) this->refreshStatus();
 	}
 
-	// ----- tab: Utilities -----
-
-	void buildUtilitiesTab() {
-		CCMenu* menu = nullptr;
-		auto node = this->makeTab(1, menu);
-
-		this->addToggleRow(node, menu, rowY(0), 2, "FPS counter", "Show frames per second");
-		this->addToggleRow(node, menu, rowY(1), 3, "Confirm exit", "Ask before leaving a level");
-		this->addToggleRow(node, menu, rowY(2), 6, "Quick respawn", "Restart instantly after death");
-		this->addToggleRow(node, menu, rowY(3), 5, "Hide testmode text", "Hide the Testmode label");
+	void onMore(CCObject* sender) {
+		this->showPage(static_cast<CCNode*>(sender)->getTag(), true);
 	}
 
-	// ----- tab: Visual -----
-
-	void buildVisualTab() {
-		CCMenu* menu = nullptr;
-		auto node = this->makeTab(2, menu);
-
-		this->addToggleRow(node, menu, rowY(0), 0, "Hide attempts", "Hide the attempt counter");
-		this->addToggleRow(node, menu, rowY(1), 1, "Show hitboxes", "Draw player and object hitboxes");
-		this->addToggleRow(node, menu, rowY(2), 4, "No death markers", "Hide markers of past deaths");
-
-		float c4 = rowY(3);
-		this->addCard(node, c4);
-		this->addText(node, "Wave trail", ccp(-58.f, c4 + 8.f), 0.72f, true);
-		this->addText(node, "Normal, solid or off", ccp(-58.f, c4 - 8.f), 0.5f, true, 150);
-
-		auto prev = this->makeSmallButton("<", menu_selector(CheatMenuPopup::onWavePrev));
-		menu->addChildAtPosition(prev, Anchor::Center, ccp(CX + 32.f, c4));
-
-		m_waveLabel = CCLabelBMFont::create("Normal", "goldFont.fnt");
-		m_waveLabel->setScale(0.42f);
-		node->addChildAtPosition(m_waveLabel, Anchor::Center, ccp(CX + 67.f, c4));
-
-		auto next = this->makeSmallButton(">", menu_selector(CheatMenuPopup::onWaveNext));
-		menu->addChildAtPosition(next, Anchor::Center, ccp(CX + 102.f, c4));
-		this->refreshWaveLabel();
+	void notify(std::string const& text) {
+		Notification::create(text, NotificationIcon::Info)->show();
 	}
 
-	void refreshWaveLabel() {
-		m_waveLabel->setString(WAVE_NAMES[waveMode()]);
+	// ----- pages -----
+
+	void buildPlayerPage() {
+		this->addTile(PAGE_PLAYER, 0, 0, TILE_NOCLIP, "Noclip");
+		this->addTile(PAGE_PLAYER, 0, 1, TILE_SPEED, "Speed", PAGE_SPEED);
+		this->addTile(PAGE_PLAYER, 1, 0, TILE_AUTOCLICK, "Autoclick", PAGE_CPS);
+		this->addTile(PAGE_PLAYER, 1, 1, TILE_RESPAWN, "Quick respawn");
+		this->addTile(PAGE_PLAYER, 2, 0, TILE_EXIT, "Confirm exit");
 	}
 
-	void changeWave(int step) {
-		Mod::get()->setSavedValue<int>("wave-mode", (waveMode() + step + WAVE_COUNT) % WAVE_COUNT);
-		this->refreshWaveLabel();
+	void buildLevelPage() {
+		this->addTile(PAGE_LEVEL, 0, 0, TILE_LAYOUT, "Layout mode");
+		this->addTile(PAGE_LEVEL, 0, 1, TILE_HITBOXES, "Hitboxes");
+		this->addTile(PAGE_LEVEL, 1, 0, TILE_WAVE, "Wave trail");
+		this->addTile(PAGE_LEVEL, 1, 1, TILE_ATTEMPTS, "Hide attempts");
+		this->addTile(PAGE_LEVEL, 2, 0, TILE_MARKERS, "No death markers");
+		this->addTile(PAGE_LEVEL, 2, 1, TILE_TESTMODE, "Hide testmode");
+		this->addTile(PAGE_LEVEL, 3, 0, TILE_FPS, "FPS counter");
 	}
 
-	void onWavePrev(CCObject*) {
-		this->changeWave(-1);
+	void buildPracticePage() {
+		this->addTile(PAGE_PRACTICE, 0, 0, TILE_STEPPER, "Frame stepper");
+		this->addTile(PAGE_PRACTICE, 0, 1, TILE_TRAJECTORY, "Trajectory");
+		this->addTile(PAGE_PRACTICE, 1, 0, TILE_LINE, "Line length");
 	}
 
-	void onWaveNext(CCObject*) {
-		this->changeWave(1);
-	}
+	void buildMacroPage() {
+		this->addTile(PAGE_MACRO, 0, 0, TILE_RECORD, "Record");
+		this->addTile(PAGE_MACRO, 0, 1, TILE_PLAY, "Play");
+		this->addTile(PAGE_MACRO, 1, 0, TILE_SAVE, "Save");
+		this->addTile(PAGE_MACRO, 1, 1, TILE_GDR, "Import GDR");
+		this->addTile(PAGE_MACRO, 3, 0, TILE_LOAD, "Load", -1, WIDTH);
+		// the wide tile is centered over both columns
+		m_tiles[TILE_LOAD].button->setPositionX(LEFT + WIDTH / 2.f);
 
-	// ----- tab: Level -----
+		// the list of saved macros
+		auto bar = makeRoundedNode(WIDTH, TILE_H, 10.f, ccc4f(0.f, 0.f, 0.f, 0.35f), 0.5f, whiteA(0.12f));
+		bar->setPosition(ccp(LEFT, rowY(2) - TILE_H / 2.f));
+		m_pages[PAGE_MACRO]->addChild(bar);
 
-	void buildLevelTab() {
-		CCMenu* menu = nullptr;
-		auto node = this->makeTab(6, menu);
+		m_macroName = uiLabel("", 0.72f);
+		m_macroName->setPosition(ccp(LEFT + WIDTH / 2.f, rowY(2)));
+		m_pages[PAGE_MACRO]->addChild(m_macroName, 1);
 
-		this->addToggleRow(node, menu, rowY(0), 10, "Layout mode", "Only gameplay, no decoration");
-
-		float c2 = rowY(1);
-		this->addCard(node, c2);
-		this->addText(node, "How to apply", ccp(-58.f, c2 + 8.f), 0.72f, true);
-		this->addText(node, "Leave the level and enter it again", ccp(-58.f, c2 - 8.f), 0.45f, true, 170);
-	}
-
-	// ----- tab: Macro -----
-
-	void buildPracticeTab() {
-		CCMenu* menu = nullptr;
-		auto node = this->makeTab(4, menu);
-
-		this->addToggleRow(node, menu, rowY(0), 8, "Trajectory", "Green: hold. Red: release");
-
-		float c2 = rowY(1);
-		this->addCard(node, c2);
-		this->addText(node, "Line length", ccp(-58.f, c2 + 8.f), 0.72f, true);
-		this->addText(node, "Long is heavier", ccp(-58.f, c2 - 8.f), 0.5f, true, 150);
-
-		auto prev = this->makeSmallButton("<", menu_selector(CheatMenuPopup::onLinePrev));
-		menu->addChildAtPosition(prev, Anchor::Center, ccp(CX + 32.f, c2));
-
-		m_lineLabel = CCLabelBMFont::create("Medium", "goldFont.fnt");
-		m_lineLabel->setScale(0.42f);
-		node->addChildAtPosition(m_lineLabel, Anchor::Center, ccp(CX + 67.f, c2));
-
-		auto next = this->makeSmallButton(">", menu_selector(CheatMenuPopup::onLineNext));
-		menu->addChildAtPosition(next, Anchor::Center, ccp(CX + 102.f, c2));
-		this->changeLine(0);
-
-		float c3 = rowY(2);
-		this->addCard(node, c3);
-		this->addText(node, "Practice macros", ccp(-58.f, c3 + 8.f), 0.72f, true);
-		this->addText(node, "Turn on Record and use checkpoints", ccp(-58.f, c3 - 8.f), 0.45f, true, 150);
-
-		this->addToggleRow(node, menu, rowY(3), 9, "Frame stepper", "Stop and Step buttons in a level");
-	}
-
-	void changeLine(int step) {
-		static const char* NAMES[3] = {"Short", "Medium", "Long"};
-		int i = std::clamp(Mod::get()->getSavedValue<int>("traj-len", 1), 0, 2);
-		i = (i + step + 3) % 3;
-		Mod::get()->setSavedValue<int>("traj-len", i);
-		m_lineLabel->setString(NAMES[i]);
-	}
-
-	void onLinePrev(CCObject*) {
-		this->changeLine(-1);
-	}
-
-	void onLineNext(CCObject*) {
-		this->changeLine(1);
-	}
-
-	void buildMacroTab() {
-		CCMenu* menu = nullptr;
-		auto node = this->makeTab(3, menu);
-
-		float r1 = rowY(0);
-		this->addCard(node, r1);
-		this->addText(node, "Record", ccp(-58.f, r1 + 8.f), 0.72f, true);
-		m_macroStatus = this->addText(node, "", ccp(-58.f, r1 - 8.f), 0.5f, true, 170);
-		m_macroStatus->setString(macro::status().c_str());
-		auto rec = this->makeSwitch(
-			macro::isRecording(), menu_selector(CheatMenuPopup::onRecord), &m_recTrack, &m_recKnob
+		this->addButton(
+			m_menus[PAGE_MACRO], this->roundButton("<", 36.f, 36.f, 0.9f), ccp(LEFT + 26.f, rowY(2)),
+			menu_selector(CheatMenuPopup::onMacroPrev)
 		);
-		menu->addChildAtPosition(rec, Anchor::Center, ccp(CX + 95.f, r1));
-
-		float r2 = rowY(1);
-		this->addCard(node, r2);
-		this->addText(node, "Play", ccp(-58.f, r2 + 8.f), 0.72f, true);
-		this->addText(node, "Replay the current macro", ccp(-58.f, r2 - 8.f), 0.5f, true, 150);
-		auto play = this->makeSwitch(
-			macro::isPlaying(), menu_selector(CheatMenuPopup::onPlayMacro), &m_playTrack, &m_playKnob
+		this->addButton(
+			m_menus[PAGE_MACRO], this->roundButton(">", 36.f, 36.f, 0.9f), ccp(LEFT + WIDTH - 26.f, rowY(2)),
+			menu_selector(CheatMenuPopup::onMacroNext)
 		);
-		menu->addChildAtPosition(play, Anchor::Center, ccp(CX + 95.f, r2));
-
-		float r3 = rowY(2);
-		this->addCard(node, r3);
-		this->addText(node, "Save", ccp(-58.f, r3 + 8.f), 0.72f, true);
-		this->addText(node, ".vrtx / import GDR", ccp(-58.f, r3 - 8.f), 0.5f, true, 112);
-		auto gdrBtn = this->makeSmallButton("GDR", menu_selector(CheatMenuPopup::onImportGdr), 40.f, 0.42f);
-		menu->addChildAtPosition(gdrBtn, Anchor::Center, ccp(CX + 36.f, r3));
-		auto saveBtn = this->makeSmallButton("Save", menu_selector(CheatMenuPopup::onSaveMacro), 52.f, 0.45f);
-		menu->addChildAtPosition(saveBtn, Anchor::Center, ccp(CX + 89.f, r3));
-
-		float r4 = rowY(3);
-		this->addCard(node, r4);
-		this->addText(node, "Load", ccp(-58.f, r4 + 8.f), 0.72f, true);
-		m_macroName = this->addText(node, "", ccp(-58.f, r4 - 8.f), 0.5f, true, 170);
-		auto prev = this->makeSmallButton("<", menu_selector(CheatMenuPopup::onMacroPrev));
-		menu->addChildAtPosition(prev, Anchor::Center, ccp(CX + 36.f, r4));
-		auto next = this->makeSmallButton(">", menu_selector(CheatMenuPopup::onMacroNext));
-		menu->addChildAtPosition(next, Anchor::Center, ccp(CX + 66.f, r4));
-		auto loadBtn = this->makeSmallButton("Load", menu_selector(CheatMenuPopup::onLoadMacro), 34.f, 0.36f);
-		menu->addChildAtPosition(loadBtn, Anchor::Center, ccp(CX + 100.f, r4));
-
-		m_macros = macro::list();
 		this->refreshMacroName();
 	}
 
@@ -1013,42 +941,24 @@ protected:
 		} else {
 			m_macroIndex = (m_macroIndex % count + count) % count;
 			m_macroName->setString(
-				fmt::format("{}/{} {}", m_macroIndex + 1, count, m_macros[m_macroIndex]).c_str()
+				fmt::format("{}/{}  {}", m_macroIndex + 1, count, m_macros[m_macroIndex]).c_str()
 			);
 		}
-		m_macroName->limitLabelWidth(130.f, 0.5f, 0.2f);
+		m_macroName->limitLabelWidth(190.f, 0.72f, 0.2f);
 	}
 
-	void refreshMacroSwitches() {
-		this->setSwitch(m_recTrack, m_recKnob, macro::isRecording(), true);
-		this->setSwitch(m_playTrack, m_playKnob, macro::isPlaying(), true);
-		m_macroStatus->setString(macro::status().c_str());
+	void onMacroPrev(CCObject*) {
+		m_macroIndex--;
+		this->refreshMacroName();
 	}
 
-	void notify(std::string const& text) {
-		Notification::create(text, NotificationIcon::Info)->show();
-	}
-
-	void onRecord(CCObject*) {
-		macro::setRecording(!macro::isRecording());
-		this->refreshMacroSwitches();
-	}
-
-	void onPlayMacro(CCObject*) {
-		if (!macro::setPlaying(!macro::isPlaying())) {
-			this->notify("Record or load a macro first");
-		}
-		this->refreshMacroSwitches();
-	}
-
-	void onSaveMacro(CCObject*) {
-		this->notify(macro::save());
-		m_macros = macro::list();
+	void onMacroNext(CCObject*) {
+		m_macroIndex++;
 		this->refreshMacroName();
 	}
 
 	// pick a GDR file and convert it to .vrtx
-	void onImportGdr(CCObject*) {
+	void importGdr() {
 		Ref<CheatMenuPopup> self = this;
 		async::spawn(
 			file::pick(file::PickMode::OpenFile, file::FilePickOptions {
@@ -1072,107 +982,167 @@ protected:
 				if (!self->getParent()) return;
 				self->m_macros = macro::list();
 				self->refreshMacroName();
-				self->refreshMacroSwitches();
+				self->refreshTiles();
 			}
 		);
 	}
 
-	void onMacroPrev(CCObject*) {
-		m_macroIndex--;
-		this->refreshMacroName();
+	// a minus button, the value in the middle and a plus button
+	void addStepper(int page, SEL_MenuHandler minus, SEL_MenuHandler plus) {
+		float middle = LEFT + WIDTH / 2.f;
+		auto card = makeRoundedNode(WIDTH, 80.f, 12.f, ccc4f(0.f, 0.f, 0.f, 0.35f), 0.5f, whiteA(0.12f));
+		card->setPosition(ccp(LEFT, 130.f));
+		m_pages[page]->addChild(card);
+
+		this->addButton(m_menus[page], this->roundButton("-", 48.f, 48.f, 1.2f), ccp(middle - 100.f, 170.f), minus);
+		this->addButton(m_menus[page], this->roundButton("+", 48.f, 48.f, 1.2f), ccp(middle + 100.f, 170.f), plus);
+		this->addButton(
+			m_menus[page], this->roundButton("Back", 100.f, 34.f, 0.75f), ccp(middle, 90.f),
+			menu_selector(CheatMenuPopup::onBack)
+		);
 	}
 
-	void onMacroNext(CCObject*) {
-		m_macroIndex++;
-		this->refreshMacroName();
+	void buildSpeedPage() {
+		this->addStepper(
+			PAGE_SPEED, menu_selector(CheatMenuPopup::onSpeedDown), menu_selector(CheatMenuPopup::onSpeedUp)
+		);
+
+		m_speedInput = TextInput::create(150.f, "1", "ui.fnt"_spr);
+		m_speedInput->setFilter("0123456789.,");
+		m_speedInput->setMaxCharCount(5);
+		m_speedInput->setScale(0.8f);
+		m_speedInput->setCallback([this](std::string const& text) {
+			std::string value = text;
+			std::replace(value.begin(), value.end(), ',', '.');
+			float speed = std::strtof(value.c_str(), nullptr);
+			// ignore unfinished input such as "0."
+			if (speed > 0.f) applySpeed(speed);
+			this->refreshTiles();
+		});
+		m_speedInput->setPosition(ccp(LEFT + WIDTH / 2.f, 170.f));
+		m_pages[PAGE_SPEED]->addChild(m_speedInput, 3);
+		this->refreshSpeedInput();
 	}
 
-	void onLoadMacro(CCObject*) {
-		if (m_macros.empty()) return;
-		this->notify(macro::load(m_macros[m_macroIndex]));
-		this->refreshMacroSwitches();
+	void refreshSpeedInput() {
+		if (m_speedInput) m_speedInput->setString(fmt::format("{:g}", getSpeed()));
 	}
 
-	// ----- tab: Settings -----
+	void onSpeedDown(CCObject*) {
+		float current = getSpeed();
+		for (int i = SPEED_COUNT - 1; i >= 0; i--) {
+			if (SPEEDS[i] < current - 0.001f) {
+				applySpeed(SPEEDS[i]);
+				break;
+			}
+		}
+		this->refreshSpeedInput();
+		this->refreshTiles();
+	}
 
-	void buildSettingsTab() {
-		CCMenu* menu = nullptr;
-		auto node = this->makeTab(5, menu);
+	void onSpeedUp(CCObject*) {
+		float current = getSpeed();
+		for (int i = 0; i < SPEED_COUNT; i++) {
+			if (SPEEDS[i] > current + 0.001f) {
+				applySpeed(SPEEDS[i]);
+				break;
+			}
+		}
+		this->refreshSpeedInput();
+		this->refreshTiles();
+	}
 
-		float rowCy[2] = {rowY(0), rowY(1)};
-		const char* rowName[2] = {"Color 1", "Color 2"};
+	void buildCpsPage() {
+		this->addStepper(
+			PAGE_CPS, menu_selector(CheatMenuPopup::onCpsDown), menu_selector(CheatMenuPopup::onCpsUp)
+		);
+		m_cpsLabel = uiLabel("", 1.6f);
+		m_cpsLabel->setPosition(ccp(LEFT + WIDTH / 2.f, 170.f));
+		m_pages[PAGE_CPS]->addChild(m_cpsLabel, 1);
+		this->changeCps(0);
+	}
+
+	void changeCps(int step) {
+		int i = std::clamp(cpsIndex() + step, 0, CPS_COUNT - 1);
+		Mod::get()->setSavedValue<int>("cps-idx", i);
+		m_cpsLabel->setString(fmt::format("{}", CPS_VALUES[i]).c_str());
+	}
+
+	void onCpsDown(CCObject*) {
+		this->changeCps(-1);
+		this->refreshTiles();
+	}
+
+	void onCpsUp(CCObject*) {
+		this->changeCps(1);
+		this->refreshTiles();
+	}
+
+	// ----- settings -----
+
+	static float swatchX(int i) {
+		return LEFT + 24.f + 27.8f * static_cast<float>(i);
+	}
+
+	void buildSettingsPage() {
+		auto node = m_pages[PAGE_SETTINGS];
+		char const* names[2] = {"Color 1", "Color 2"};
 
 		for (int k = 0; k < 2; k++) {
-			this->addCard(node, rowCy[k]);
-			this->addText(node, rowName[k], ccp(-58.f, rowCy[k] + 11.f), 0.68f, true);
+			float y = rowY(k);
+			auto card = makeRoundedNode(WIDTH, TILE_H, 10.f, ccc4f(0.f, 0.f, 0.f, 0.35f), 0.5f, whiteA(0.12f));
+			card->setPosition(ccp(LEFT, y - TILE_H / 2.f));
+			node->addChild(card);
 
-			auto marker = makeRoundedNode(
-				24.f, 24.f, 7.f, ccc4f(0.f, 0.f, 0.f, 0.f), 1.2f, ccc4f(1.f, 1.f, 1.f, 1.f)
+			auto name = uiLabel(names[k], 0.66f);
+			name->setAnchorPoint(ccp(0.f, 0.5f));
+			name->setPosition(ccp(LEFT + 11.f, y + 13.f));
+			node->addChild(name, 1);
+
+			m_markers[k] = makeRoundedNode(
+				24.f, 24.f, 8.f, ccc4f(0.f, 0.f, 0.f, 0.f), 1.2f, ccc4f(1.f, 1.f, 1.f, 1.f)
 			);
-			node->addChild(marker, 1);
-			m_markers[k] = marker;
+			node->addChild(m_markers[k], 3);
 
 			for (int i = 0; i < PALETTE_COUNT; i++) {
-				auto sw = CCNode::create();
-				sw->setContentSize(CCSize(18.f, 18.f));
-				sw->setAnchorPoint(ccp(0.5f, 0.5f));
-				sw->ignoreAnchorPointForPosition(false);
-				sw->addChild(makeRoundedNode(
-					18.f, 18.f, 5.f,
-					ccc4f(PALETTE[i].r / 255.f, PALETTE[i].g / 255.f, PALETTE[i].b / 255.f, 1.f),
-					0.f, NO_BORDER
-				));
-				auto btn = SpringButton::create(
-					sw, this,
+				auto swatch = boxNode(18.f, 18.f);
+				swatch->addChild(makeRoundedNode(18.f, 18.f, 6.f, tint(PALETTE[i], 1.f), 0.f, NO_BORDER));
+				this->addButton(
+					m_menus[PAGE_SETTINGS], swatch, ccp(swatchX(i), y - 8.f),
 					k == 0 ? menu_selector(CheatMenuPopup::onPickColor1)
 					       : menu_selector(CheatMenuPopup::onPickColor2),
-					1.2f
+					i, 1.2f
 				);
-				btn->setTag(i);
-				menu->addChildAtPosition(btn, Anchor::Center, ccp(swatchX(i), rowCy[k] - 8.f));
 			}
 		}
 
-		float c3 = rowY(2);
-		this->addCard(node, c3);
-		this->addText(node, "Animated", ccp(-58.f, c3 + 8.f), 0.72f, true);
-		this->addText(node, "Off = static gradient", ccp(-58.f, c3 - 8.f), 0.5f, true, 150);
-		auto animSwitch = this->makeSwitch(
-			isAnimated(), menu_selector(CheatMenuPopup::onAnimToggle), &m_animTrack, &m_animKnob
-		);
-		menu->addChildAtPosition(animSwitch, Anchor::Center, ccp(CX + 95.f, c3));
+		this->addTile(PAGE_SETTINGS, 2, 0, TILE_ANIMATION, "Animation");
 
-		this->addText(node, "Drag the bubble to move it", ccp(CX, CY - 88.f), 0.5f, false, 110);
-	}
-
-	float markerRowY(int k) {
-		return rowY(k) - 8.f;
+		auto hint = uiLabel("Drag the bubble to move it", 0.56f);
+		hint->setOpacity(180);
+		hint->setPosition(ccp(LEFT + WIDTH / 2.f, rowY(3)));
+		node->addChild(hint);
 	}
 
 	void refreshMarkers() {
-		int idx[2] = {colorIndex(1), colorIndex(2)};
 		for (int k = 0; k < 2; k++) {
-			m_markers[k]->setPosition(ccp(
-				W / 2.f + swatchX(idx[k]) - 12.f,
-				H / 2.f + this->markerRowY(k) - 12.f
-			));
+			m_markers[k]->setPosition(ccp(swatchX(colorIndex(k + 1)) - 12.f, rowY(k) - 8.f - 12.f));
 		}
 	}
 
-	void onPickColor1(CCObject* sender) {
-		Mod::get()->setSavedValue<int>("ui-c1", static_cast<CCNode*>(sender)->getTag());
+	void pickColor(int slot, CCObject* sender) {
+		Mod::get()->setSavedValue<int>(slot == 1 ? "ui-c1" : "ui-c2", static_cast<CCNode*>(sender)->getTag());
 		this->refreshMarkers();
+		this->applyColors();
+		this->refreshTiles();
+	}
+
+	void onPickColor1(CCObject* sender) {
+		this->pickColor(1, sender);
 	}
 
 	void onPickColor2(CCObject* sender) {
-		Mod::get()->setSavedValue<int>("ui-c2", static_cast<CCNode*>(sender)->getTag());
-		this->refreshMarkers();
-	}
-
-	void onAnimToggle(CCObject*) {
-		bool v = !isAnimated();
-		Mod::get()->setSavedValue<bool>("ui-anim", v);
-		this->setSwitch(m_animTrack, m_animKnob, v, true);
+		this->pickColor(2, sender);
 	}
 
 public:
