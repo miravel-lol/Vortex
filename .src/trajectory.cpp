@@ -5,7 +5,6 @@
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PlayerObject.hpp>
 
-#include <cmath>
 #include <set>
 
 #include "state.hpp"
@@ -141,14 +140,6 @@ namespace {
 		}
 	}
 
-	// filled when the line breaks right at its start, shown on screen to find the reason
-	std::string s_problem;
-	GameObject* s_deathObject = nullptr;
-
-	// length of the last line that was drawn, for the status text
-	int s_drawnSteps = 0;
-	float s_drawnLength = 0.f;
-
 	// makes the copy equal to the real player
 	void copyPlayer(PlayerObject* ghost, PlayerObject* real) {
 		ghost->copyAttributes(real);
@@ -171,7 +162,6 @@ namespace {
 		s_dead = false;
 		s_stopped = false;
 		s_passed.clear();
-		s_deathObject = nullptr;
 
 		auto ghost = s_ghost;
 		copyPlayer(ghost, real);
@@ -196,17 +186,8 @@ namespace {
 
 			CCPoint now = ghost->getPosition();
 			draw->drawSegment(previous, now, 0.8f, color);
-			s_drawnSteps = i + 1;
-			s_drawnLength += std::hypot(now.x - previous.x, now.y - previous.y);
 			previous = now;
 
-			if (s_dead && i < 2) {
-				s_problem = fmt::format(
-					"Trajectory: died at step {}, object {} type {}", i,
-					s_deathObject ? s_deathObject->m_objectID : 0,
-					s_deathObject ? static_cast<int>(s_deathObject->m_objectType) : -1
-				);
-			}
 			if (s_dead || s_stopped) {
 				ccColor4F end = s_dead ? color : ccc4f(1.f, 0.85f, 0.2f, 1.f);
 				draw->drawSegment(now, now, 3.f, end);
@@ -232,7 +213,6 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
 		Ref<CCLayer> hidden;
 		Ref<PlayerObject> ghost;
 		Ref<CCDrawNode> draw;
-		Ref<CCLabelBMFont> problem;
 	};
 
 	static void onModify(auto& self) {
@@ -252,7 +232,6 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
 	void destroyPlayer(PlayerObject* player, GameObject* object) {
 		if (s_ghost && player == s_ghost) {
 			s_dead = true;
-			s_deathObject = object;
 			return;
 		}
 		PlayLayer::destroyPlayer(player, object);
@@ -268,8 +247,6 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
 		s_ghost = nullptr;
 		if (m_fields->hidden) m_fields->hidden->removeFromParent();
 		if (m_fields->draw) m_fields->draw->removeFromParent();
-		if (m_fields->problem) m_fields->problem->removeFromParent();
-		m_fields->problem = nullptr;
 		m_fields->ghost = nullptr;
 		m_fields->hidden = nullptr;
 		m_fields->draw = nullptr;
@@ -302,13 +279,6 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
 		m_fields->hidden = hidden;
 		m_fields->ghost = ghost;
 		m_fields->draw = draw;
-
-		auto problem = CCLabelBMFont::create("", "chatFont.fnt");
-		problem->setAnchorPoint(ccp(0.f, 0.f));
-		problem->setPosition(ccp(8.f, 8.f));
-		problem->setScale(0.55f);
-		this->addChild(problem, 1000);
-		m_fields->problem = problem;
 	}
 
 	void postUpdate(float dt) {
@@ -316,15 +286,12 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
 
 		if (!isEnabled()) {
 			if (m_fields->draw) m_fields->draw->clear();
-			if (m_fields->problem) m_fields->problem->setString("");
 			return;
 		}
 		if (!m_fields->ghost) this->createGhost();
 		if (!m_fields->ghost) return;
-		if (!s_haveUpdateDt || !s_haveCollisionDt) {
-			m_fields->problem->setString("Trajectory: waiting for the physics step");
-			return;
-		}
+		// the step length is known only after the first physics step
+		if (!s_haveUpdateDt || !s_haveCollisionDt) return;
 
 		// keep the last line while paused or after a death
 		if (m_isPaused || !m_player1 || m_player1->m_isDead) return;
@@ -333,9 +300,6 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
 		s_used = true;
 		auto draw = m_fields->draw.data();
 		draw->clear();
-		s_problem.clear();
-		s_drawnSteps = 0;
-		s_drawnLength = 0.f;
 
 		simulate(this, m_player1, false, draw);
 		simulate(this, m_player1, true, draw);
@@ -343,13 +307,6 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
 			simulate(this, m_player2, false, draw);
 			simulate(this, m_player2, true, draw);
 		}
-		// temporary status line, until the trajectory is confirmed to work
-		if (s_problem.empty()) {
-			s_problem = fmt::format(
-				"Trajectory: {} steps, length {:.0f}, dt {:.3f}", s_drawnSteps, s_drawnLength, s_updateDt
-			);
-		}
-		m_fields->problem->setString(s_problem.c_str());
 	}
 };
 
