@@ -14,6 +14,9 @@ namespace themes {
     // color of the tile frames
     cocos2d::ccColor3B accent(int index);
 
+    // draws the floating button in the style of a theme, around the point (0, 0)
+    void badge(cocos2d::CCDrawNode* draw, int index, float radius, float time);
+
     // The node itself is the background, clipped to the window shape.
     // front() holds the decorations and has to be added above the buttons.
     class View : public cocos2d::CCNode {
@@ -24,12 +27,16 @@ namespace themes {
         void show(int index, cocos2d::ccColor3B custom1, cocos2d::ccColor3B custom2, bool animated);
         // dt must not be affected by the speedhack
         void tick(float dt);
+        // plays the opening effect of the shown theme once
+        void open();
 
     private:
         float m_w = 0.f;
         float m_h = 0.f;
         float m_time = 0.f;
         float m_wait = 0.f;
+        float m_opened = -1.f;  // seconds since open(), -1 when nothing plays
+        cocos2d::CCDrawNode* m_burst = nullptr;
         int m_theme = 0;
         bool m_animated = true;
         cocos2d::ccColor3B m_c1 = {0, 0, 0};
@@ -47,6 +54,8 @@ namespace themes {
         void gradient();
         void effect();
         void decorate();
+        void burst(float progress);
+        void burstShapes(float p);
     };
 
 }

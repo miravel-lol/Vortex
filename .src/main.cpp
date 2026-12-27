@@ -111,7 +111,7 @@ class $modify(VortexSpeed, CCScheduler) {
 // ---------------------------------------------------------------
 
 static const float PI_F = 3.14159265f;
-static const char* VORTEX_VERSION = "v0.17.0";
+static const char* VORTEX_VERSION = "v0.18.0";
 
 static const int PALETTE_COUNT = 10;
 static const ccColor3B PALETTE[PALETTE_COUNT] = {
@@ -374,6 +374,178 @@ static void redraw(CCDrawNode* d, float w, float h, float r, ccColor4F fill, flo
 	d->drawPolygon(pts.data(), static_cast<unsigned int>(pts.size()), fill, bw, border);
 }
 
+// ---------------------------------------------------------------
+// The round Vortex icon in the style of the theme
+// ---------------------------------------------------------------
+
+class VortexBadge : public CCNode {
+protected:
+	CCSprite* m_logo = nullptr;  // the normal logo, used by the Custom theme
+	CCDrawNode* m_draw = nullptr;
+	float m_radius = 19.f;
+	float m_time = 0.f;
+	float m_wait = 0.f;
+	int m_forced = -1;
+	int m_drawn = -1;
+
+	bool setup(float radius) {
+		if (!CCNode::init()) return false;
+		m_radius = radius;
+		this->setContentSize(CCSize(radius * 2.f, radius * 2.f));
+		this->setAnchorPoint(ccp(0.5f, 0.5f));
+		this->ignoreAnchorPointForPosition(false);
+
+		m_logo = CCSprite::create("bubble.png"_spr);
+		if (m_logo) {
+			m_logo->setScale(radius * 2.f / m_logo->getContentSize().width);
+			m_logo->setPosition(ccp(radius, radius));
+			this->addChild(m_logo);
+		} else {
+			log::error("Vortex: bubble.png not found, drawing the icon");
+		}
+
+		m_draw = CCDrawNode::create();
+		// the ornaments reach outside of the node
+		m_draw->m_bUseArea = false;
+		m_draw->setPosition(ccp(radius, radius));
+		this->addChild(m_draw, 1);
+
+		this->refresh();
+		this->scheduleUpdate();
+		return true;
+	}
+
+	int themeIndex() {
+		return m_forced >= 0 ? m_forced : themes::current();
+	}
+
+	void refresh() {
+		int index = this->themeIndex();
+		m_drawn = index;
+		m_draw->clear();
+		bool useLogo = index == 0 && m_logo;
+		if (m_logo) m_logo->setVisible(useLogo);
+		if (!useLogo) themes::badge(m_draw, index, m_radius, m_time);
+	}
+
+public:
+	// shows this theme instead of the saved one
+	void force(int index) {
+		m_forced = index;
+		this->refresh();
+	}
+
+	void update(float dt) override {
+		if (this->themeIndex() != m_drawn) {
+			this->refresh();
+			return;
+		}
+		if (m_drawn == 0 || !isAnimated()) return;
+		dt = realDt(dt);
+		m_time += dt;
+		m_wait += dt;
+		if (m_wait < 1.f / 31.f) return;
+		m_wait = 0.f;
+		this->refresh();
+	}
+
+	static VortexBadge* create(float radius) {
+		auto ret = new VortexBadge();
+		if (ret->setup(radius)) {
+			ret->autorelease();
+			return ret;
+		}
+		delete ret;
+		return nullptr;
+	}
+};
+
+// ---------------------------------------------------------------
+// "Are you sure?" window in the style of the theme
+// ---------------------------------------------------------------
+
+class VortexConfirm : public Popup {
+protected:
+	static constexpr float W = 260.f;
+	static constexpr float H = 130.f;
+
+	themes::View* m_background = nullptr;
+	std::function<void()> m_onYes;
+
+	bool setup(char const* title, std::string const& text, char const* no, char const* yes, std::function<void()> onYes) {
+		if (!Popup::init(W, H)) return false;
+		m_onYes = std::move(onYes);
+		m_bgSprite->setVisible(false);
+		m_closeBtn->setVisible(false);
+
+		int theme = themes::current();
+		m_background = themes::View::create(W, H);
+		m_background->show(theme, PALETTE[colorIndex(1)], PALETTE[colorIndex(2)], isAnimated());
+		m_mainLayer->addChild(m_background, -4);
+		m_mainLayer->addChild(m_background->front(), 6);
+
+		auto panel = makeRoundedNode(W - 20.f, H - 16.f, 12.f, ccc4f(0.f, 0.f, 0.f, 0.28f), 0.f, NO_BORDER);
+		panel->setPosition(ccp(10.f, 8.f));
+		m_mainLayer->addChild(panel, -2);
+
+		auto head = uiLabel(title, 0.9f);
+		head->setPosition(ccp(W / 2.f, H - 30.f));
+		head->limitLabelWidth(W - 36.f, 0.9f, 0.3f);
+		m_mainLayer->addChild(head, 1);
+
+		auto body = uiLabel(text.c_str(), 0.58f);
+		body->setPosition(ccp(W / 2.f, H - 56.f));
+		body->limitLabelWidth(W - 32.f, 0.58f, 0.2f);
+		m_mainLayer->addChild(body, 1);
+
+		auto menu = SpringMenu::create();
+		menu->setContentSize(CCSize(W, H));
+		menu->setAnchorPoint(ccp(0.5f, 0.5f));
+		menu->ignoreAnchorPointForPosition(false);
+		menu->setPosition(ccp(W / 2.f, H / 2.f));
+		m_mainLayer->addChild(menu, 2);
+
+		ccColor3B accent = themes::accent(theme);
+		char const* names[2] = {no, yes};
+		for (int i = 0; i < 2; i++) {
+			auto node = boxNode(90.f, 32.f);
+			node->addChild(makeRoundedNode(90.f, 32.f, 9.f, whiteA(i ? 0.30f : 0.12f), 0.7f, tint(accent, i ? 1.f : 0.75f)));
+			auto label = uiLabel(names[i], 0.75f);
+			label->setPosition(ccp(45.f, 16.f));
+			node->addChild(label, 1);
+			auto button = SpringButton::create(node, this, menu_selector(VortexConfirm::onAnswer), 1.1f);
+			button->setTag(i);
+			button->setPosition(ccp(W / 2.f + (i ? 52.f : -52.f), 32.f));
+			menu->addChild(button);
+		}
+
+		this->scheduleUpdate();
+		return true;
+	}
+
+	void onAnswer(CCObject* sender) {
+		bool yes = static_cast<CCNode*>(sender)->getTag() == 1;
+		auto action = m_onYes;
+		this->onClose(sender);
+		if (yes && action) action();
+	}
+
+public:
+	void update(float dt) override {
+		m_background->tick(realDt(dt));
+	}
+
+	static void ask(char const* title, std::string const& text, char const* no, char const* yes, std::function<void()> onYes) {
+		auto ret = new VortexConfirm();
+		if (ret->setup(title, text, no, yes, std::move(onYes))) {
+			ret->autorelease();
+			ret->show();
+			return;
+		}
+		delete ret;
+	}
+};
+
 class CheatMenuPopup : public Popup {
 protected:
 	static constexpr float W = 420.f;
@@ -408,6 +580,7 @@ protected:
 	themes::View* m_preview = nullptr;
 	CCLabelBMFont* m_themeName = nullptr;
 	int m_shownTheme = 0;  // the theme on screen, saved only by Apply
+	VortexBadge* m_logoBadge = nullptr;
 	CCMenu* m_springMenu = nullptr;
 	CCNode* m_pages[PAGE_COUNT] = {};
 	CCMenu* m_menus[PAGE_COUNT] = {};
@@ -451,6 +624,8 @@ protected:
 		this->refreshTiles();
 		this->refreshMarkers();
 		this->showPage(PAGE_CHEATS, false);
+		// the opening effect of the theme (not with Animation off)
+		m_background->open();
 		this->scheduleUpdate();
 		return true;
 	}
@@ -490,6 +665,7 @@ protected:
 	// everything that depends on the theme and the two chosen colors
 	void applyColors() {
 		this->applyBackground();
+		m_logoBadge->force(m_shownTheme);
 		redraw(m_selector, 84.f, 28.f, 9.f, whiteA(0.24f), 0.7f, tint(themes::accent(m_shownTheme), 0.7f));
 	}
 
@@ -539,12 +715,9 @@ protected:
 		m_springMenu->setPosition(ccp(W / 2.f, H / 2.f));
 		m_mainLayer->addChild(m_springMenu, 5);
 
-		auto logo = CCSprite::create("bubble.png"_spr);
-		if (logo) {
-			logo->setScale(24.f / logo->getContentSize().width);
-			logo->setPosition(ccp(27.f, H - 27.f));
-			m_mainLayer->addChild(logo, 1);
-		}
+		m_logoBadge = VortexBadge::create(12.f);
+		m_logoBadge->setPosition(ccp(27.f, H - 27.f));
+		m_mainLayer->addChild(m_logoBadge, 1);
 
 		auto name = uiLabel("Vortex", 0.85f);
 		name->setAnchorPoint(ccp(0.f, 0.5f));
@@ -1040,10 +1213,9 @@ protected:
 		}
 		std::string name = m_macros[m_macroIndex];
 		Ref<CheatMenuPopup> self = this;
-		createQuickPopup(
+		VortexConfirm::ask(
 			"Delete macro?", fmt::format("Delete {}.vrtx? This cannot be undone.", name), "Keep", "Delete",
-			[self, name](FLAlertLayer*, bool btn2) {
-				if (!btn2) return;
+			[self, name]() {
 				self->notify(macro::remove(name));
 				self->m_macros = macro::list();
 				self->refreshMacroName();
@@ -1303,6 +1475,8 @@ protected:
 			"{} of {}{}", m_shownTheme + 1, count, m_shownTheme == themes::current() ? ", in use" : ""
 		).c_str());
 		this->applyColors();
+		// flipping to a theme shows its effect too
+		if (step != 0) m_background->open();
 		this->refreshTiles();
 	}
 
@@ -1342,7 +1516,7 @@ public:
 
 class VortexBubble : public CCLayer {
 protected:
-	CCSprite* m_bubble = nullptr;
+	VortexBadge* m_bubble = nullptr;
 	float m_baseScale = 1.f;
 	CCPoint m_touchStart = ccp(0, 0);
 	CCPoint m_grabOffset = ccp(0, 0);
@@ -1351,15 +1525,8 @@ protected:
 	bool init() override {
 		if (!CCLayer::init()) return false;
 
-		m_bubble = CCSprite::create("bubble.png"_spr);
-		if (!m_bubble) {
-			log::error("Vortex: bubble.png not found, using fallback sprite");
-			m_bubble = CCSprite::createWithSpriteFrameName("GJ_button_01.png");
-		}
+		m_bubble = VortexBadge::create(19.f);
 		if (!m_bubble) return false;
-
-		m_baseScale = 38.f / m_bubble->getContentSize().width;
-		m_bubble->setScale(m_baseScale);
 		this->addChild(m_bubble);
 
 		auto winSize = CCDirector::get()->getWinSize();
@@ -1763,12 +1930,8 @@ class $modify(VortexPauseLayer, PauseLayer) {
 	void customSetup() {
 		PauseLayer::customSetup();
 
-		auto sprite = CCSprite::create("bubble.png"_spr);
-		if (!sprite) sprite = CCSprite::createWithSpriteFrameName("GJ_button_01.png");
-		sprite->setScale(36.f / sprite->getContentSize().width);
-
 		auto btn = CCMenuItemSpriteExtra::create(
-			sprite, this, menu_selector(VortexPauseLayer::onVortex)
+			VortexBadge::create(18.f), this, menu_selector(VortexPauseLayer::onVortex)
 		);
 		btn->setID("vortex-pause-button"_spr);
 
@@ -1796,10 +1959,9 @@ class $modify(VortexPauseLayer, PauseLayer) {
 		}
 
 		Ref<VortexPauseLayer> self = this;
-		createQuickPopup(
+		VortexConfirm::ask(
 			"Quit level?", "Do you really want to leave this level?", "Stay", "Quit",
-			[self, sender](FLAlertLayer*, bool btn2) {
-				if (!btn2) return;
+			[self, sender]() {
 				self->m_fields->confirmed = true;
 				self->onQuit(sender);
 			}

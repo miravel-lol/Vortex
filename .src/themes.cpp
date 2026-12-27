@@ -10,6 +10,7 @@ namespace {
 
     constexpr float PI2 = 6.28318531f;
     constexpr float RADIUS = 16.f;  // corners of the window
+    constexpr float INTRO_TIME = 2.f;
 
     enum class Fx {
         None, Stars, Galaxy, Aurora, Sunset, Sakura, Ocean, Snow, Cyber, Matrix, Lava, Forest,
@@ -59,9 +60,12 @@ namespace {
         return THEMES[index >= 0 && index < THEME_COUNT ? index : 0];
     }
 
+    // lowered while the older positions of a trail are drawn
+    float s_fade = 1.f;
+
     // draw nodes want colors already multiplied by their alpha
     ccColor4F rgba(int r, int g, int b, float a = 1.f) {
-        a = std::clamp(a, 0.f, 1.f);
+        a = std::clamp(a, 0.f, 1.f) * s_fade;
         return ccc4f(r / 255.f * a, g / 255.f * a, b / 255.f * a, a);
     }
 
@@ -335,6 +339,13 @@ namespace themes {
         m_front->setContentSize(CCSize(width, height));
         m_decor = drawNode();
         m_front->addChild(m_decor);
+        m_burst = drawNode();
+        // the opening effect stays inside the window
+        auto mask = drawNode();
+        polygon(mask, windowShape(width, height), ccc4f(1.f, 1.f, 1.f, 1.f));
+        auto burstClip = CCClippingNode::create(mask);
+        burstClip->addChild(m_burst);
+        m_front->addChild(burstClip, 1);
         return true;
     }
 
@@ -350,7 +361,22 @@ namespace themes {
         this->decorate();
     }
 
+    void View::open() {
+        m_opened = m_animated ? 0.f : -1.f;
+        m_burst->clear();
+    }
+
     void View::tick(float dt) {
+        if (m_opened >= 0.f) {
+            m_opened += dt;
+            float p = m_opened / INTRO_TIME;
+            if (p >= 1.f) {
+                m_opened = -1.f;
+                m_burst->clear();
+            } else {
+                this->burst(p);
+            }
+        }
         if (!m_animated) return;
         m_time += dt;
         this->gradient();
@@ -870,6 +896,537 @@ namespace themes {
                 }
                 break;
             }
+            default: break;
+        }
+    }
+
+    // the floating button: a ring, a dark disc, the three V letters and an ornament
+    void badge(CCDrawNode* d, int index, float R, float t) {
+        auto const& th = theme(index);
+        float k = R / 19.f;
+        ccColor3B a = th.accent;
+        if (th.fx == Fx::Void) a = {190, 190, 205};
+        ccColor3B deep = mix(th.c2, ccColor3B{8, 8, 14}, 0.6f);
+        ccColor3B body = mix(th.c1, a, 0.35f);
+        auto P = [&](float ang, float r) { return ccp(r * k * std::cos(ang), r * k * std::sin(ang)); };
+
+        disc(d, 0.f, 0.f, 23.f * k, rgba(a.r, a.g, a.b, 0.13f));
+        disc(d, 0.f, 0.f, 21.f * k, rgba(a.r, a.g, a.b, 0.18f));
+        if (th.fx == Fx::Rainbow) {
+            for (int i = 0; i < 36; i++) {
+                float h = PI2 * i / 36.f + t;
+                auto c = rgba(static_cast<int>(140 + 115 * std::cos(h)), static_cast<int>(140 + 115 * std::cos(h - PI2 / 3.f)),
+                    static_cast<int>(140 + 115 * std::cos(h - PI2 * 2.f / 3.f)));
+                float a0 = PI2 * i / 36.f, a1 = PI2 * (i + 1) / 36.f;
+                polygon(d, {ccp(0.f, 0.f), P(a0, 19.f), P(a1, 19.f)}, c);
+            }
+        } else {
+            disc(d, 0.f, 0.f, 19.f * k, rgba(body.r, body.g, body.b));
+            disc(d, 0.f, 0.f, 18.f * k, rgba(a.r, a.g, a.b));
+        }
+        disc(d, 0.f, 0.f, 16.4f * k, rgba(deep.r, deep.g, deep.b));
+
+        auto chevron = [&](float half, float top, float low, ccColor4F c) {
+            line(d, -half * k, top * k, 0.f, low * k, 0.75f * k, c);
+            line(d, half * k, top * k, 0.f, low * k, 0.75f * k, c);
+        };
+        ccColor3B second = mix(a, th.c1, 0.35f);
+        chevron(9.5f, 7.f, -9.f, rgba(245, 245, 250));
+        chevron(6.8f, 7.f, -4.5f, rgba(a.r, a.g, a.b));
+        chevron(4.2f, 7.f, 0.f, rgba(second.r, second.g, second.b));
+
+        switch (th.fx) {
+            case Fx::Stars:
+                for (int i = 0; i < 4; i++) {
+                    CCPoint p = P(0.6f + 1.7f * i, 20.f);
+                    sparkle(d, p.x, p.y, (2.5f + 2.f * std::abs(std::sin(t * 2.f + i))) * k, rgba(255, 255, 255));
+                }
+                break;
+            case Fx::Galaxy: {
+                auto ring = [&](float an) {
+                    float x = 24.f * std::cos(an), y = 7.f * std::sin(an);
+                    return ccp((x * 0.9f - y * 0.44f) * k, (x * 0.44f + y * 0.9f) * k);
+                };
+                for (int i = 16; i < 32; i++) d->drawSegment(ring(PI2 * i / 32.f), ring(PI2 * (i + 1) / 32.f), 0.7f * k, rgba(240, 171, 252));
+                CCPoint p = ring(t * 1.5f);
+                disc(d, p.x, p.y, 2.6f * k, rgba(255, 255, 255));
+                break;
+            }
+            case Fx::Aurora:
+                for (int i = 0; i < 20; i++) {
+                    float an = PI2 * i / 20.f + t * 0.5f;
+                    CCPoint p = P(an, 21.f + 2.f * std::sin(i * 1.3f + t * 3.f)), q = P(an + PI2 / 20.f, 21.f + 2.f * std::sin((i + 1) * 1.3f + t * 3.f));
+                    d->drawSegment(p, q, 1.2f * k, i % 3 == 0 ? rgba(52, 211, 153, 0.8f) : i % 3 == 1 ? rgba(34, 211, 238, 0.8f) : rgba(167, 139, 250, 0.8f));
+                }
+                break;
+            case Fx::Sunset:
+                disc(d, 13.f * k, 13.f * k, 6.f * k, rgba(253, 224, 71));
+                for (int i = 0; i < 3; i++) bar(d, 6.f * k, (9.f + i * 3.f) * k, 14.f * k, 1.f * k, rgba(124, 58, 237));
+                break;
+            case Fx::Sakura:
+                for (int i = 0; i < 5; i++) {
+                    float an = PI2 * i / 5.f + 0.3f;
+                    oval(d, (13.f + 4.f * std::cos(an)) * k, (13.f + 4.f * std::sin(an)) * k, 4.f * k, 2.6f * k, an, rgba(255, 205, 228));
+                }
+                disc(d, 13.f * k, 13.f * k, 2.f * k, rgba(253, 224, 71));
+                break;
+            case Fx::Ocean:
+                for (int i = 0; i < 4; i++) {
+                    CCPoint p = P(0.5f + 0.55f * i, 20.f + i);
+                    float r = (4.5f - i * 0.7f) * k;
+                    disc(d, p.x, p.y, r, rgba(186, 230, 253, 0.6f));
+                    disc(d, p.x - r * 0.3f, p.y + r * 0.3f, r * 0.3f, rgba(255, 255, 255));
+                }
+                break;
+            case Fx::Snow:
+                for (int i = 0; i <= 10; i++) {
+                    float an = 0.55f + 2.04f * i / 10.f;
+                    CCPoint p = P(an, 18.f);
+                    disc(d, p.x, p.y, (2.6f + 1.4f * std::sin(i * 2.1f)) * k, rgba(255, 255, 255));
+                }
+                break;
+            case Fx::Cyber:
+                for (int i = 0; i < 4; i++) {
+                    float an = PI2 / 8.f + PI2 / 4.f * i;
+                    auto c = i % 2 ? rgba(249, 168, 212) : rgba(103, 232, 249);
+                    d->drawSegment(P(an - 0.3f, 23.f), P(an, 25.f), 0.9f * k, c);
+                    d->drawSegment(P(an, 25.f), P(an + 0.3f, 23.f), 0.9f * k, c);
+                }
+                break;
+            case Fx::Matrix:
+                for (int i = 0; i < 18; i++) {
+                    float an = PI2 * i / 18.f;
+                    float g = wrap(i / 18.f - t * 0.5f, 1.f);
+                    d->drawSegment(P(an, 20.5f), P(an, 24.f), 0.8f * k, rgba(74, 222, 128, g));
+                }
+                break;
+            case Fx::Lava:
+                for (int i = 0; i < 5; i++) {
+                    float x = (-12.f + 6.f * i) * k, h = (9.f + 4.f * std::sin(t * 6.f + i * 2.f)) * k;
+                    polygon(d, {ccp(x - 4.f * k, -16.f * k), ccp(x + 4.f * k, -16.f * k), ccp(x, -16.f * k - h)}, rgba(255, i % 2 ? 140 : 200, 30));
+                }
+                break;
+            case Fx::Forest:
+                for (int i = 0; i < 2; i++) {
+                    float x = (i ? 15.f : -15.f) * k, y = -16.f * k;
+                    for (int j = 0; j < 3; j++) {
+                        float half = (6.f - j * 1.4f) * k, base = y + j * 4.f * k;
+                        polygon(d, {ccp(x - half, base), ccp(x + half, base), ccp(x, base + 7.f * k)}, rgba(34, 120, 60));
+                    }
+                }
+                for (int i = 0; i < 3; i++) {
+                    CCPoint p = P(0.7f + i * 1.2f + std::sin(t + i) * 0.2f, 22.f);
+                    disc(d, p.x, p.y, 3.5f * k, rgba(190, 242, 100, 0.35f));
+                    disc(d, p.x, p.y, 1.4f * k, rgba(236, 252, 203));
+                }
+                break;
+            case Fx::Rain:
+                for (int i = 0; i < 3; i++) {
+                    float x = (8.f + i * 6.f) * k, y = (-12.f - wrap(t * 12.f + i * 4.f, 9.f)) * k;
+                    disc(d, x, y, 2.f * k, rgba(103, 232, 249));
+                    polygon(d, {ccp(x - 2.f * k, y), ccp(x + 2.f * k, y), ccp(x, y + 4.5f * k)}, rgba(103, 232, 249));
+                }
+                break;
+            case Fx::Synth:
+                for (int i = 0; i < 3; i++) {
+                    float y = (-13.f - i * 3.5f) * k, half = (19.f - i * 2.f) * k;
+                    line(d, -half, y, half, y, 0.8f * k, rgba(232, 121, 249));
+                }
+                break;
+            case Fx::Thunder:
+                polygon(d, {ccp(14.f * k, 22.f * k), ccp(8.f * k, 10.f * k), ccp(14.f * k, 12.f * k)}, rgba(253, 224, 71));
+                polygon(d, {ccp(14.f * k, 12.f * k), ccp(18.f * k, 12.f * k), ccp(11.f * k, 1.f * k)}, rgba(253, 224, 71));
+                break;
+            case Fx::Gold:
+                bar(d, -9.f * k, 17.f * k, 18.f * k, 4.f * k, rgba(253, 204, 50));
+                for (int i = 0; i < 3; i++) {
+                    float x = (-9.f + 9.f * i) * k;
+                    float l = i == 0 ? 0.f : -3.5f * k, r = i == 2 ? 0.f : 3.5f * k;
+                    polygon(d, {ccp(x + l, 21.f * k), ccp(x + r, 21.f * k), ccp(x, (i == 1 ? 29.f : 27.f) * k)}, rgba(253, 204, 50));
+                }
+                break;
+            case Fx::Ice:
+                for (int i = 0; i < 6; i++) {
+                    float an = PI2 * i / 6.f + PI2 / 4.f;
+                    d->drawSegment(P(an, 19.f), P(an, 26.f), 0.8f * k, rgba(235, 253, 255));
+                    d->drawSegment(P(an, 22.5f), P(an + 0.14f, 25.f), 0.6f * k, rgba(235, 253, 255));
+                    d->drawSegment(P(an, 22.5f), P(an - 0.14f, 25.f), 0.6f * k, rgba(235, 253, 255));
+                }
+                break;
+            case Fx::BloodMoon:
+                disc(d, 13.f * k, 13.f * k, 8.f * k, rgba(239, 68, 68, 0.4f));
+                disc(d, 13.f * k, 13.f * k, 6.f * k, rgba(248, 113, 113));
+                disc(d, 15.f * k, 11.f * k, 1.8f * k, rgba(205, 70, 70));
+                disc(d, 11.f * k, 15.f * k, 1.2f * k, rgba(205, 70, 70));
+                break;
+            case Fx::Candy: {
+                static const int C[4][3] = {{253, 224, 71}, {255, 255, 255}, {163, 230, 53}, {192, 132, 252}};
+                for (int i = 0; i < 10; i++) {
+                    float an = PI2 * i / 10.f + t * 0.6f;
+                    auto c = C[i % 4];
+                    d->drawSegment(P(an, 21.f), P(an + 0.16f, 23.f), 1.4f * k, rgba(c[0], c[1], c[2]));
+                }
+                break;
+            }
+            case Fx::Christmas: {
+                // Santa hat
+                auto red = rgba(226, 50, 62);
+                polygon(d, {ccp(-13.f * k, 14.f * k), ccp(10.f * k, 14.f * k), ccp(5.f * k, 27.f * k), ccp(-5.f * k, 28.f * k)}, red);
+                polygon(d, {ccp(-5.f * k, 28.f * k), ccp(5.f * k, 27.f * k), ccp(17.f * k, 19.f * k)}, red);
+                line(d, -13.f * k, 14.f * k, 10.f * k, 14.f * k, 3.f * k, rgba(255, 255, 255));
+                disc(d, 17.f * k, 18.f * k, 4.f * k, rgba(255, 255, 255));
+                static const int C[4][3] = {{255, 120, 220}, {90, 240, 255}, {255, 235, 90}, {120, 255, 140}};
+                for (int i = 0; i < 9; i++) {
+                    CCPoint p = P(3.5f + 2.45f * i / 8.f, 20.f);
+                    auto c = C[i % 4];
+                    disc(d, p.x, p.y, 1.9f * k, rgba(c[0], c[1], c[2], 0.6f + 0.4f * std::sin(t * 4.f + i * 2.f)));
+                }
+                break;
+            }
+            case Fx::Eclipse:
+                for (int i = 0; i < 12; i++) {
+                    float an = PI2 * i / 12.f + t * 0.3f;
+                    polygon(d, {P(an - 0.16f, 19.f), P(an, 26.f), P(an + 0.16f, 19.f)}, rgba(250, 196, 60));
+                }
+                disc(d, -15.f * k, 14.f * k, 6.f * k, rgba(72, 56, 116));
+                disc(d, -16.5f * k, 15.5f * k, 2.f * k, rgba(112, 94, 160));
+                break;
+            case Fx::Gingerbread:
+                for (int i = 0; i < 16; i++) {
+                    float a0 = PI2 * i / 16.f + t * 0.5f, a1 = a0 + PI2 / 16.f;
+                    d->drawSegment(P(a0, 19.f), P(a1, 19.f), 2.f * k, i % 2 ? rgba(236, 70, 86) : rgba(255, 250, 248));
+                }
+                candyCane(d, 13.f * k, 13.f * k, 1.f);
+                break;
+            case Fx::Crystal:
+                for (int i = 0; i < 3; i++) {
+                    float an = 0.45f + i * 0.45f;
+                    float len = i == 1 ? 30.f : 26.f;
+                    polygon(d, {P(an - 0.17f, 18.f), P(an, len), P(an + 0.17f, 18.f)}, i == 1 ? rgba(235, 238, 255) : rgba(165, 180, 252));
+                }
+                sparkle(d, -15.f * k, -13.f * k, (4.f + 2.f * std::sin(t * 3.f)) * k, rgba(255, 255, 255));
+                break;
+            default: break;
+        }
+    }
+
+    // the opening effect, progress goes from 0 to 1
+    void View::burst(float progress) {
+        auto d = m_burst;
+        d->clear();
+
+        // flash at the very start
+        ccColor3B tone = theme(m_theme).accent;
+        if (progress < 0.18f) {
+            bar(d, 0.f, 0.f, m_w, m_h, rgba(tone.r, tone.g, tone.b, 0.5f * (1.f - progress / 0.18f)));
+        }
+
+        // two older positions first: they make a trail behind everything that moves
+        for (int i = 2; i >= 0; i--) {
+            float p = progress - 0.028f * i;
+            if (p < 0.f) continue;
+            s_fade = i == 0 ? 1.f : i == 1 ? 0.45f : 0.2f;
+            this->burstShapes(p);
+        }
+        s_fade = 1.f;
+    }
+
+    void View::burstShapes(float p) {
+        auto d = m_burst;
+        float w = m_w, h = m_h, cx = w / 2.f, cy = h / 2.f;
+        float q = 1.f - (1.f - p) * (1.f - p);              // fast, then slow
+        float f = p < 0.6f ? 1.f : (1.f - p) / 0.4f;        // fades at the end
+
+        // a circle made of segments
+        auto ring = [&](float x, float y, float r, float half, ccColor4F c) {
+            if (r < 1.f) return;
+            for (int i = 0; i < 40; i++) {
+                float a0 = PI2 * i / 40.f, a1 = PI2 * (i + 1) / 40.f;
+                line(d, x + r * std::cos(a0), y + r * std::sin(a0), x + r * std::cos(a1), y + r * std::sin(a1), half, c);
+            }
+        };
+
+        switch (theme(m_theme).fx) {
+            case Fx::None:
+                for (int k = 0; k < 6; k++) {
+                    float lp = p * 2.2f - k * 0.22f;
+                    if (lp <= 0.f || lp >= 1.f) continue;
+                    ccColor3B c = k % 3 == 0 ? m_c1 : k % 3 == 1 ? ccColor3B{255, 255, 255} : m_c2;
+                    ring(cx, cy, lp * 270.f, 7.f * (1.f - lp), rgba(c.r, c.g, c.b, 1.f - lp * 0.6f));
+                }
+                for (int i = 0; i < 48; i++) {
+                    float an = PI2 * i / 48.f + p * 3.f, r = q * (90.f + 150.f * rnd(i, 2));
+                    disc(d, cx + r * std::cos(an), cy + r * std::sin(an), 4.f * f, i % 2 ? rgba(255, 255, 255, f) : rgba(m_c1.r, m_c1.g, m_c1.b, f));
+                }
+                break;
+            case Fx::Stars:
+                for (int i = 0; i < 56; i++) {
+                    float lp = std::clamp(p * 1.5f - rnd(i, 4) * 0.5f, 0.f, 1.f);
+                    if (lp <= 0.f) continue;
+                    float go = 1.f - (1.f - lp) * (1.f - lp);
+                    float an = PI2 * i / 56.f + rnd(i, 1) + go * 1.8f, r = go * (50.f + 210.f * rnd(i, 2));
+                    float x = cx + r * std::cos(an), y = cy + r * std::sin(an);
+                    float blink = 0.7f + 0.5f * std::sin(p * 30.f + i);
+                    star(d, x, y, (3.f + 7.f * rnd(i, 3)) * blink, rgba(255, i % 3 ? 255 : 225, i % 3 ? 255 : 120, f));
+                }
+                // two shooting stars
+                for (int k = 0; k < 2; k++) {
+                    float x = -60.f + p * (w + 200.f) - k * 120.f, y = h - 20.f - p * 190.f - k * 40.f;
+                    line(d, x - 60.f, y + 24.f, x, y, 1.6f, rgba(196, 181, 253, 0.7f * f));
+                    star(d, x, y, 9.f, rgba(255, 255, 255, f));
+                }
+                break;
+            case Fx::Galaxy:
+                for (int i = 0; i < 120; i++) {
+                    float r = (8.f + i * 2.1f) * std::sin(std::min(1.f, p * 1.15f) * 2.6f);
+                    float an = i % 3 * PI2 / 3.f + i * 0.065f + p * 9.f;
+                    disc(d, cx + r * std::cos(an), cy + r * 0.65f * std::sin(an), 1.5f + 3.f * rnd(i, 1) * f,
+                        i % 2 ? rgba(240, 171, 252, f) : rgba(165, 180, 252, f));
+                }
+                break;
+            case Fx::Aurora: {
+                static const int C[3][3] = {{52, 211, 153}, {34, 211, 238}, {167, 139, 250}};
+                for (int k = 0; k < 3; k++) {
+                    float x0 = -120.f + wrap(p * 1.5f + k * 0.13f, 1.f) * (w + 240.f);
+                    for (int i = 0; i < 18; i++) {
+                        float y = i * h / 18.f;
+                        float x = x0 + std::sin(i * 0.5f + k + p * 16.f) * 34.f;
+                        line(d, x, y, x + 10.f, y + h / 18.f, 12.f, rgba(C[k][0], C[k][1], C[k][2], 0.28f * f));
+                    }
+                }
+                break;
+            }
+            case Fx::Sunset: {
+                float y = -50.f + q * (cy + 50.f);
+                for (int i = 0; i < 16; i++) {
+                    float an = PI2 * i / 16.f + p * 1.5f;
+                    polygon(d, {ccp(cx, y), ccp(cx + 280.f * std::cos(an - 0.07f), y + 280.f * std::sin(an - 0.07f)),
+                        ccp(cx + 280.f * std::cos(an + 0.07f), y + 280.f * std::sin(an + 0.07f))}, rgba(253, 224, 71, 0.22f * f));
+                }
+                disc(d, cx, y, 48.f, rgba(253, 224, 71, 0.8f * f));
+                break;
+            }
+            case Fx::Sakura:
+                for (int i = 0; i < 80; i++) {
+                    float x = -40.f - 260.f * rnd(i, 1) + p * 760.f;
+                    float y = rnd(i, 2) * h + std::sin(p * 7.f + i) * 22.f;
+                    oval(d, x, y, 8.f, 4.f, p * 9.f + i, rgba(255, 210, 232, f), 10);
+                }
+                break;
+            case Fx::Ocean: {
+                float level = std::sin(p * 3.14159265f) * h * 0.85f;
+                for (float x = 0.f; x < w; x += 12.f) {
+                    float y1 = level + std::sin(x * 0.04f + p * 12.f) * 10.f, y2 = level + std::sin((x + 12.f) * 0.04f + p * 12.f) * 10.f;
+                    polygon(d, {ccp(x, 0.f), ccp(x + 12.f, 0.f), ccp(x + 12.f, std::max(1.f, y2)), ccp(x, std::max(1.f, y1))}, rgba(14, 165, 233, 0.5f * f));
+                    line(d, x, y1, x + 12.f, y2, 2.f, rgba(224, 242, 254, f));
+                }
+                for (int i = 0; i < 25; i++) disc(d, rnd(i, 1) * w, level * (0.4f + rnd(i, 2)), 3.f + 4.f * rnd(i, 3), rgba(186, 230, 253, 0.7f * f));
+                break;
+            }
+            case Fx::Snow:
+                for (int i = 0; i < 160; i++) {
+                    float x = w + 300.f * rnd(i, 1) - p * (600.f + 500.f * rnd(i, 4));
+                    float y = rnd(i, 2) * h - p * 60.f + std::sin(p * 13.f + i * 0.7f) * 26.f;
+                    disc(d, x, y, 1.5f + 3.f * rnd(i, 3), rgba(255, 255, 255, f));
+                }
+                break;
+            case Fx::Cyber:
+                for (int i = 0; i < 22; i++) {
+                    int step = static_cast<int>(p * 22.f);
+                    float y = rnd(i, step) * h, len = 60.f + 220.f * rnd(i, step + 1);
+                    float x = rnd(i, step + 2) * (w - len);
+                    bar(d, x, y, len, 2.f + 9.f * rnd(i, step + 3), i % 2 ? rgba(103, 232, 249, 0.75f * f) : rgba(244, 63, 150, 0.75f * f));
+                }
+                break;
+            case Fx::Matrix:
+                for (int c = 0; c < 42; c++) {
+                    float x = 6.f + c * (w - 12.f) / 41.f;
+                    float head = h + 160.f - wrap(p * (500.f + 500.f * rnd(c, 1)) + rnd(c, 2) * 160.f, h + 320.f);
+                    for (int k = 0; k < 14; k++) {
+                        float y = head + k * 11.f;
+                        if (y < 0.f || y > h) continue;
+                        line(d, x, y - 3.5f, x, y + 3.5f, 1.3f, k == 0 ? rgba(220, 255, 230, f) : rgba(74, 222, 128, (1.f - k / 14.f) * f));
+                    }
+                }
+                break;
+            case Fx::Lava:
+                for (int i = 0; i < 135; i++) {
+                    // three eruptions one after another
+                    float lp = p * 1.6f - (i % 3) * 0.3f;
+                    if (lp <= 0.f || lp >= 1.f) continue;
+                    float vx = (rnd(i, 1) - 0.5f) * 520.f, vy = 260.f + 420.f * rnd(i, 2);
+                    float x = cx + vx * lp, y = vy * lp - 420.f * lp * lp;
+                    disc(d, x, y, 2.f + 4.f * rnd(i, 3), i % 2 ? rgba(255, 140, 30, f) : rgba(255, 220, 60, f));
+                }
+                break;
+            case Fx::Forest:
+                for (int i = 0; i < 46; i++) {
+                    float sx = rnd(i, 1) * w, sy = rnd(i, 2) * h;
+                    float tx = cx + (rnd(i, 3) - 0.5f) * 90.f, ty = cy + (rnd(i, 4) - 0.5f) * 60.f;
+                    float m = std::sin(p * 3.14159265f);
+                    float swirl = p * 11.f + i;
+                    float x = sx + (tx - sx) * m + std::cos(swirl) * 24.f, y = sy + (ty - sy) * m + std::sin(swirl) * 24.f;
+                    disc(d, x, y, 9.f, rgba(190, 242, 100, 0.3f * f));
+                    disc(d, x, y, 2.6f, rgba(236, 252, 203, f));
+                }
+                break;
+            case Fx::Rain:
+                for (int i = 0; i < 130; i++) {
+                    float x = rnd(i, 1) * w + 30.f - p * 60.f;
+                    float y = wrap(h * rnd(i, 2) - p * (700.f + 400.f * rnd(i, 3)), h + 30.f) - 15.f;
+                    line(d, x, y, x + 7.f, y + 30.f, 1.1f, i % 3 ? rgba(103, 232, 249, f) : rgba(232, 121, 249, f));
+                }
+                break;
+            case Fx::Synth: {
+                float y = wrap(p * 2.f, 1.f) * h;
+                bar(d, 0.f, std::max(0.f, y - 26.f), w, 26.f, rgba(232, 121, 249, 0.25f * f));
+                line(d, 4.f, y, w - 4.f, y, 2.2f, rgba(255, 255, 255, f));
+                for (int i = 0; i <= 14; i++) line(d, i * w / 14.f, 0.f, i * w / 14.f, y, 0.7f, rgba(232, 121, 249, f));
+                for (int i = 0; i * 24.f < y; i++) line(d, 0.f, i * 24.f, w, i * 24.f, 0.7f, rgba(232, 121, 249, f));
+                break;
+            }
+            case Fx::Thunder: {
+                float flash = std::max(0.f, 1.f - p * 2.5f) + (p > 0.45f && p < 0.7f ? (0.7f - p) * 2.f : 0.f);
+                if (flash > 0.f) bar(d, 0.f, 0.f, w, h, rgba(224, 242, 254, 0.55f * flash));
+                for (int b = 0; b < 3; b++) {
+                    float x = w * (0.22f + 0.28f * b), y = h;
+                    for (int k = 0; k < 8; k++) {
+                        // a new shape many times a second
+                        float nx = x + (rnd(b * 13 + k, 5 + static_cast<int>(p * 24.f)) - 0.5f) * 56.f, ny = y - h / 8.f;
+                        line(d, x, y, nx, ny, 5.f, rgba(186, 230, 253, 0.3f * f));
+                        line(d, x, y, nx, ny, 1.6f, rgba(255, 255, 255, f));
+                        x = nx;
+                        y = ny;
+                    }
+                }
+                break;
+            }
+            case Fx::Gold:
+                for (int i = 0; i < 110; i++) {
+                    float x = rnd(i, 1) * w + std::sin(p * 8.f + i) * 14.f;
+                    float y = h + 20.f + 220.f * rnd(i, 4) - p * (380.f + 260.f * rnd(i, 2));
+                    float turn = std::abs(std::cos(p * 14.f + i));
+                    if (i % 3) {
+                        oval(d, x, y, 1.f + 5.f * turn, 6.f, 0.f, rgba(253, 204, 50, f));
+                    } else {
+                        sparkle(d, x, y, 9.f, rgba(255, 244, 180, f));
+                    }
+                }
+                break;
+            case Fx::Ice: {
+                float grow = std::min(1.f, p * 4.f);
+                for (int i = 0; i < 30; i++) {
+                    float blink = std::max(0.f, std::sin(p * 22.f + i * 2.f));
+                    sparkle(d, rnd(i, 5) * w, rnd(i, 6) * h, 11.f * blink, rgba(255, 255, 255, f));
+                }
+                for (int i = 0; i < 44; i++) {
+                    bool top = i % 2;
+                    float x = (i / 2) * w / 21.f, len = grow * (30.f + 75.f * rnd(i, 1));
+                    float y = top ? h : 0.f, dir = top ? -1.f : 1.f;
+                    // the spikes break off and fall
+                    if (p > 0.6f) y -= (p - 0.6f) * (p - 0.6f) * (900.f + 900.f * rnd(i, 3));
+                    polygon(d, {ccp(x - 11.f, y), ccp(x + 11.f, y), ccp(x + (rnd(i, 2) - 0.5f) * 20.f, y + dir * (len + 1.f))}, rgba(224, 250, 254, 0.7f * f));
+                }
+                break;
+            }
+            case Fx::BloodMoon:
+                for (int k = 0; k < 6; k++) {
+                    float r = (p * 2.4f - k * 0.27f) * 250.f;
+                    ring(cx, cy, r, 8.f, rgba(239, 68, 68, 0.45f * f));
+                }
+                // the moon beats like a heart
+                disc(d, cx, cy, 30.f + 18.f * std::abs(std::sin(p * 12.f)), rgba(248, 113, 113, 0.75f * f));
+                break;
+            case Fx::Candy: {
+                static const int C[5][3] = {{253, 224, 71}, {255, 255, 255}, {163, 230, 53}, {192, 132, 252}, {251, 113, 133}};
+                for (int i = 0; i < 110; i++) {
+                    float side = i % 2 ? 1.f : -1.f;
+                    float vx = -side * (60.f + 300.f * rnd(i, 1)), vy = 180.f + 380.f * rnd(i, 2);
+                    float x = (i % 2 ? w : 0.f) + vx * p, y = vy * p - 300.f * p * p;
+                    float an = p * 15.f + i;
+                    auto c = C[i % 5];
+                    line(d, x - 4.f * std::cos(an), y - 4.f * std::sin(an), x + 4.f * std::cos(an), y + 4.f * std::sin(an), 2.2f, rgba(c[0], c[1], c[2], f));
+                }
+                break;
+            }
+            case Fx::Void:
+                for (int k = 0; k < 7; k++) {
+                    float lp = p * 2.f - k * 0.15f;
+                    if (lp > 0.f && lp < 1.f) ring(cx, cy, (1.f - lp) * 280.f, 1.4f, rgba(255, 255, 255, lp));
+                }
+                if (p > 0.55f) line(d, cx - (p - 0.55f) * 460.f, cy, cx + (p - 0.55f) * 460.f, cy, 0.8f, rgba(255, 255, 255, f));
+                break;
+            case Fx::Rainbow:
+                for (int k = 0; k < 7; k++) {
+                    static const int C[7][3] = {{239, 68, 68}, {249, 115, 22}, {250, 204, 21}, {34, 197, 94}, {34, 211, 238}, {59, 130, 246}, {168, 85, 247}};
+                    auto color = rgba(C[6 - k][0], C[6 - k][1], C[6 - k][2], 0.75f * f);
+                    ring(0.f, 0.f, p * 620.f - k * 16.f, 8.f, color);
+                    ring(w, h, (p - 0.25f) * 620.f - k * 16.f, 8.f, color);
+                }
+                break;
+            case Fx::Christmas: {
+                static const int C[4][3] = {{255, 90, 90}, {120, 255, 140}, {255, 235, 90}, {90, 220, 255}};
+                for (int k = 0; k < 7; k++) {
+                    float lp = (p - k * 0.09f) / 0.42f;
+                    if (lp <= 0.f || lp >= 1.f) continue;
+                    auto c = C[k % 4];
+                    float bx = w * (0.12f + 0.76f * rnd(k, 1)), by = h * (0.35f + 0.5f * rnd(k, 2));
+                    if (lp < 0.3f) {
+                        // the rocket flies up first
+                        float y = by * lp / 0.3f;
+                        line(d, bx, y - 26.f, bx, y, 1.4f, rgba(255, 230, 150, 0.8f));
+                        disc(d, bx, y, 3.f, rgba(255, 255, 255));
+                        continue;
+                    }
+                    float e = (lp - 0.3f) / 0.7f;
+                    float r = 85.f * (1.f - (1.f - e) * (1.f - e));
+                    for (int i = 0; i < 24; i++) {
+                        float an = PI2 * i / 24.f + k, drop = 40.f * e * e;
+                        float x = bx + r * std::cos(an), y = by + r * std::sin(an) - drop;
+                        line(d, bx + r * 0.6f * std::cos(an), by + r * 0.6f * std::sin(an) - drop, x, y, 1.1f, rgba(c[0], c[1], c[2], 1.f - e));
+                        disc(d, x, y, 3.f, rgba(c[0], c[1], c[2], 1.f - e * 0.7f));
+                    }
+                }
+                break;
+            }
+            case Fx::Eclipse: {
+                float glow = std::sin(p * 3.14159265f);
+                disc(d, cx, cy, 100.f, rgba(250, 196, 60, 0.18f * glow));
+                for (int i = 0; i < 24; i++) {
+                    float an = PI2 * i / 24.f + p * 4.f, len = 70.f + 110.f * rnd(i, 1) * glow * (0.7f + 0.3f * std::sin(p * 26.f + i));
+                    polygon(d, {ccp(cx + 52.f * std::cos(an - 0.09f), cy + 52.f * std::sin(an - 0.09f)),
+                        ccp(cx + len * std::cos(an), cy + len * std::sin(an)),
+                        ccp(cx + 52.f * std::cos(an + 0.09f), cy + 52.f * std::sin(an + 0.09f))}, rgba(255, 210, 90, 0.8f * glow));
+                }
+                disc(d, cx, cy, 56.f, rgba(255, 236, 160, glow));
+                disc(d, cx - 190.f + p * 380.f, cy, 53.f, rgba(26, 18, 56, std::min(1.f, glow * 1.6f)));
+                break;
+            }
+            case Fx::Gingerbread:
+                for (int i = 0; i < 16; i++) {
+                    float x = (i + 0.5f) * w / 16.f;
+                    float lp = std::max(0.f, p * 1.5f - rnd(i, 1) * 0.5f);
+                    // falls and bounces once
+                    float y = lp < 0.6f ? h - (h - 16.f) * (lp / 0.6f) * (lp / 0.6f)
+                                        : 16.f + std::abs(std::sin((lp - 0.6f) * 6.f)) * 60.f * std::max(0.f, 1.2f - lp);
+                    peppermint(d, x, y, 9.f + 6.f * rnd(i, 2), lp * 9.f + i);
+                }
+                if (f < 1.f) {
+                    // melt into sugar at the end
+                    for (int i = 0; i < 40; i++) disc(d, rnd(i, 3) * w, rnd(i, 4) * 60.f, 2.f, rgba(255, 255, 255, f));
+                }
+                break;
+            case Fx::Crystal:
+                for (int i = 0; i < 46; i++) {
+                    float an = PI2 * rnd(i, 1) + q * 2.2f, r = q * (50.f + 210.f * rnd(i, 2));
+                    float x = cx + r * std::cos(an), y = cy + r * std::sin(an);
+                    float s = (7.f + 14.f * rnd(i, 3)) * f, turn = an + p * 16.f;
+                    polygon(d, {ccp(x + s * std::cos(turn), y + s * std::sin(turn)),
+                        ccp(x + s * 0.45f * std::cos(turn + 2.1f), y + s * 0.45f * std::sin(turn + 2.1f)),
+                        ccp(x + s * 0.45f * std::cos(turn - 2.1f), y + s * 0.45f * std::sin(turn - 2.1f))},
+                        i % 2 ? rgba(235, 238, 255, 0.9f * f) : rgba(165, 180, 252, 0.9f * f));
+                }
+                break;
             default: break;
         }
     }
