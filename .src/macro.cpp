@@ -373,6 +373,27 @@ namespace macro {
 		return fmt::format("Loaded: {} inputs", s_inputs.size());
 	}
 
+	std::string rename(std::string const& from, std::string const& to) {
+		if (to.find_first_not_of(' ') == std::string::npos) return "Type a name first";
+		std::string name = safeName(to);
+		if (name == from) return "The name is the same";
+
+		std::error_code ec;
+		auto dir = folder();
+		auto target = dir / (name + ".vrtx");
+		if (std::filesystem::exists(target, ec)) return "This name is already taken";
+		std::filesystem::rename(dir / (from + ".vrtx"), target, ec);
+		if (ec) return "Could not rename the macro";
+		return fmt::format("Renamed to {}.vrtx", name);
+	}
+
+	std::string remove(std::string const& name) {
+		std::error_code ec;
+		bool removed = std::filesystem::remove(folder() / (name + ".vrtx"), ec);
+		if (ec || !removed) return "Could not delete the macro";
+		return fmt::format("Deleted: {}.vrtx", name);
+	}
+
 	std::vector<std::string> list() {
 		std::vector<std::string> names;
 		std::error_code ec;

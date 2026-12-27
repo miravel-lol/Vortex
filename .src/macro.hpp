@@ -25,6 +25,11 @@ namespace macro {
 	// "path" is UTF-8; returns a message to show to the player
 	std::string importGdr(std::string const& path);
 
+	// both work on a saved file and return a message to show to the player;
+	// rename keeps only Latin letters, digits, spaces, "-" and "_"
+	std::string rename(std::string const& from, std::string const& to);
+	std::string remove(std::string const& name);
+
 	// names of saved macros, sorted
 	std::vector<std::string> list();
 

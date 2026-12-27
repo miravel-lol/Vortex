@@ -5,6 +5,7 @@
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PlayerObject.hpp>
 
+#include <cmath>
 #include <set>
 
 #include "state.hpp"
@@ -144,6 +145,10 @@ namespace {
 	std::string s_problem;
 	GameObject* s_deathObject = nullptr;
 
+	// length of the last line that was drawn, for the status text
+	int s_drawnSteps = 0;
+	float s_drawnLength = 0.f;
+
 	// makes the copy equal to the real player
 	void copyPlayer(PlayerObject* ghost, PlayerObject* real) {
 		ghost->copyAttributes(real);
@@ -190,6 +195,8 @@ namespace {
 
 			CCPoint now = ghost->m_position;
 			draw->drawSegment(previous, now, 0.8f, color);
+			s_drawnSteps = i + 1;
+			s_drawnLength += std::hypot(now.x - previous.x, now.y - previous.y);
 			previous = now;
 
 			if (s_dead && i < 2) {
@@ -286,6 +293,9 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
 		hidden->addChild(ghost);
 
 		auto draw = CCDrawNode::create();
+		// by default the game only draws what is inside an area it sets itself,
+		// so without this the whole line is cut away
+		draw->m_bUseArea = false;
 		m_objectLayer->addChild(draw, 10000);
 
 		m_fields->hidden = hidden;
@@ -323,12 +333,18 @@ class $modify(TrajectoryPlayLayer, PlayLayer) {
 		auto draw = m_fields->draw.data();
 		draw->clear();
 		s_problem.clear();
+		s_drawnSteps = 0;
+		s_drawnLength = 0.f;
 
 		simulate(this, m_player1, false, draw);
 		simulate(this, m_player1, true, draw);
 		if (m_gameState.m_isDualMode && m_player2) {
 			simulate(this, m_player2, false, draw);
 			simulate(this, m_player2, true, draw);
+		}
+		// temporary status line, until the trajectory is confirmed to work
+		if (s_problem.empty()) {
+			s_problem = fmt::format("Trajectory: {} steps, length {:.0f}", s_drawnSteps, s_drawnLength);
 		}
 		m_fields->problem->setString(s_problem.c_str());
 	}

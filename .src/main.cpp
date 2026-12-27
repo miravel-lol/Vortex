@@ -110,7 +110,7 @@ class $modify(VortexSpeed, CCScheduler) {
 // ---------------------------------------------------------------
 
 static const float PI_F = 3.14159265f;
-static const char* VORTEX_VERSION = "v0.14.1";
+static const char* VORTEX_VERSION = "v0.15.1";
 
 static const int PALETTE_COUNT = 10;
 static const ccColor3B PALETTE[PALETTE_COUNT] = {
@@ -183,15 +183,15 @@ static ccColor4F whiteA(float a) {
 static const int TAB_COUNT = 6;
 enum Page {
 	PAGE_CHEATS, PAGE_VISUAL, PAGE_PRACTICE, PAGE_INTERFACE, PAGE_MACRO, PAGE_SETTINGS,
-	PAGE_SPEED, PAGE_CPS, PAGE_COUNT
+	PAGE_SPEED, PAGE_CPS, PAGE_RENAME, PAGE_COUNT
 };
 
 static const char* PAGE_TITLES[PAGE_COUNT] = {
-	"Cheats", "Visual", "Practice", "Interface", "Macro", "Settings", "Speed", "Autoclick"
+	"Cheats", "Visual", "Practice", "Interface", "Macro", "Settings", "Speed", "Autoclick", "Rename"
 };
 static const char* PAGE_HINTS[PAGE_COUNT] = {
 	"Game advantages", "Icon, level and effects", "Training tools", "Labels and buttons",
-	"Record and replay", "Look of the menu", "From 0.01x to 10x", "Clicks per second"
+	"Record and replay", "Look of the menu", "From 0.01x to 10x", "Clicks per second", "Latin letters and digits"
 };
 
 // every tile of the menu
@@ -424,6 +424,7 @@ protected:
 	TileView m_tiles[TILE_COUNT];
 	CCDrawNode* m_markers[2] = {};
 	TextInput* m_speedInput = nullptr;
+	TextInput* m_nameInput = nullptr;
 	CCLabelBMFont* m_cpsLabel = nullptr;
 	CCLabelBMFont* m_macroName = nullptr;
 	std::vector<std::string> m_macros;
@@ -449,6 +450,7 @@ protected:
 		this->buildSettingsPage();
 		this->buildSpeedPage();
 		this->buildCpsPage();
+		this->buildRenamePage();
 
 		this->applyColors();
 		this->refreshTiles();
@@ -673,7 +675,7 @@ protected:
 		if (page == PAGE_MACRO) this->refreshStatus();
 
 		// a "..." page belongs to the Cheats tab
-		int tab = page < TAB_COUNT ? page : PAGE_CHEATS;
+		int tab = page < TAB_COUNT ? page : (page == PAGE_RENAME ? PAGE_MACRO : PAGE_CHEATS);
 		for (int i = 0; i < TAB_COUNT; i++) m_tabLabels[i]->setOpacity(i == tab ? 255 : 150);
 
 		CCPoint target = ccp(56.f - 42.f, tabY(tab) - 14.f);
@@ -962,9 +964,15 @@ protected:
 		this->addTile(PAGE_MACRO, 0, 1, TILE_PLAY, "Play");
 		this->addTile(PAGE_MACRO, 1, 0, TILE_SAVE, "Save");
 		this->addTile(PAGE_MACRO, 1, 1, TILE_GDR, "Import GDR");
-		this->addTile(PAGE_MACRO, 3, 0, TILE_LOAD, "Load", -1, WIDTH);
-		// the wide tile is centered over both columns
-		m_tiles[TILE_LOAD].button->setPositionX(LEFT + WIDTH / 2.f);
+		this->addTile(PAGE_MACRO, 3, 0, TILE_LOAD, "Load");
+		this->addButton(
+			m_menus[PAGE_MACRO], this->roundButton("Rename", 72.f, TILE_H, 0.66f),
+			ccp(colX(1) - 37.f, rowY(3)), menu_selector(CheatMenuPopup::onRenameOpen)
+		);
+		this->addButton(
+			m_menus[PAGE_MACRO], this->roundButton("Delete", 72.f, TILE_H, 0.66f),
+			ccp(colX(1) + 37.f, rowY(3)), menu_selector(CheatMenuPopup::onDelete)
+		);
 
 		// the list of saved macros
 		auto bar = makeRoundedNode(WIDTH, TILE_H, 10.f, ccc4f(0.f, 0.f, 0.f, 0.35f), 0.5f, whiteA(0.12f));
@@ -1007,6 +1015,74 @@ protected:
 	void onMacroNext(CCObject*) {
 		m_macroIndex++;
 		this->refreshMacroName();
+	}
+
+	// ----- rename and delete -----
+
+	void buildRenamePage() {
+		float middle = LEFT + WIDTH / 2.f;
+		auto card = makeRoundedNode(WIDTH, 80.f, 12.f, ccc4f(0.f, 0.f, 0.f, 0.35f), 0.5f, whiteA(0.12f));
+		card->setPosition(ccp(LEFT, 130.f));
+		m_pages[PAGE_RENAME]->addChild(card);
+
+		m_nameInput = TextInput::create(300.f, "New name", "ui.fnt"_spr);
+		m_nameInput->setFilter("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -_");
+		m_nameInput->setMaxCharCount(30);
+		m_nameInput->setScale(0.85f);
+		m_nameInput->setPosition(ccp(middle, 170.f));
+		m_pages[PAGE_RENAME]->addChild(m_nameInput, 3);
+
+		this->addButton(
+			m_menus[PAGE_RENAME], this->roundButton("Back", 100.f, 34.f, 0.75f), ccp(middle - 58.f, 90.f),
+			menu_selector(CheatMenuPopup::onRenameBack)
+		);
+		this->addButton(
+			m_menus[PAGE_RENAME], this->roundButton("Save", 100.f, 34.f, 0.75f), ccp(middle + 58.f, 90.f),
+			menu_selector(CheatMenuPopup::onRenameSave)
+		);
+	}
+
+	void onRenameOpen(CCObject*) {
+		if (m_macros.empty()) {
+			this->notify("No saved macros");
+			return;
+		}
+		m_nameInput->setString(m_macros[m_macroIndex]);
+		this->showPage(PAGE_RENAME, true);
+	}
+
+	void onRenameBack(CCObject*) {
+		this->showPage(PAGE_MACRO, true);
+	}
+
+	void onRenameSave(CCObject*) {
+		if (m_macros.empty()) return;
+		std::string typed = m_nameInput->getString();
+		this->notify(macro::rename(m_macros[m_macroIndex], typed));
+		m_macros = macro::list();
+		// keep the renamed macro on screen
+		auto found = std::find(m_macros.begin(), m_macros.end(), typed);
+		if (found != m_macros.end()) m_macroIndex = static_cast<int>(found - m_macros.begin());
+		this->refreshMacroName();
+		this->showPage(PAGE_MACRO, true);
+	}
+
+	void onDelete(CCObject*) {
+		if (m_macros.empty()) {
+			this->notify("No saved macros");
+			return;
+		}
+		std::string name = m_macros[m_macroIndex];
+		Ref<CheatMenuPopup> self = this;
+		createQuickPopup(
+			"Delete macro?", fmt::format("Delete {}.vrtx? This cannot be undone.", name), "Keep", "Delete",
+			[self, name](FLAlertLayer*, bool btn2) {
+				if (!btn2) return;
+				self->notify(macro::remove(name));
+				self->m_macros = macro::list();
+				self->refreshMacroName();
+			}
+		);
 	}
 
 	// pick a GDR file and convert it to .vrtx
