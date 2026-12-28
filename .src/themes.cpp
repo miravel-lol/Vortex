@@ -259,6 +259,47 @@ namespace {
         disc(d, x, y, r * 0.22f, rgba(255, 248, 246));
     }
 
+    // tongues of fire around the icon, all of them reaching upwards
+    void flames(CCDrawNode* d, float k, float t) {
+        struct Layer {
+            float size;
+            ccColor3B color;
+            float alpha;
+        };
+        const Layer layers[3] = {{1.f, {220, 38, 38}, 0.9f}, {0.74f, {249, 115, 22}, 1.f}, {0.46f, {253, 224, 71}, 1.f}};
+
+        for (int l = 0; l < 3; l++) {
+            auto const& layer = layers[l];
+            for (int i = 0; i < 11; i++) {
+                // from the lower left over the top to the lower right
+                float an = -0.55f + (PI2 / 2.f + 1.1f) * i / 10.f;
+                float up = std::max(0.f, std::sin(an));
+                // two waves of different speed, so the flicker does not repeat at once
+                float flick = 0.75f + 0.18f * std::sin(t * 7.f + i * 2.3f) + 0.12f * std::sin(t * 12.7f + i * 5.1f);
+                float len = (6.f + 11.f * up) * flick * layer.size;
+                float sway = std::sin(t * 4.5f + i * 1.7f) * 2.6f;
+
+                float bx = 16.5f * std::cos(an), by = 16.5f * std::sin(an);
+                float sx = -std::sin(an) * 4.6f * layer.size, sy = std::cos(an) * 4.6f * layer.size;
+                // the middle leans outwards, the tip bends up and sways
+                float mx = bx + std::cos(an) * len * 0.55f + sway * 0.4f;
+                float my = by + std::sin(an) * len * 0.55f + len * 0.35f;
+                float tx = bx + std::cos(an) * len * 0.6f + sway;
+                float ty = by + std::sin(an) * len * 0.6f + len;
+
+                auto color = rgba(layer.color.r, layer.color.g, layer.color.b, layer.alpha);
+                polygon(d, {
+                    ccp((bx - sx) * k, (by - sy) * k), ccp((bx + sx) * k, (by + sy) * k),
+                    ccp((mx + sx * 0.6f) * k, (my + sy * 0.6f) * k), ccp((mx - sx * 0.6f) * k, (my - sy * 0.6f) * k)
+                }, color);
+                polygon(d, {
+                    ccp((mx - sx * 0.6f) * k, (my - sy * 0.6f) * k), ccp((mx + sx * 0.6f) * k, (my + sy * 0.6f) * k),
+                    ccp(tx * k, ty * k)
+                }, color);
+            }
+        }
+    }
+
 }
 
 namespace themes {
@@ -912,6 +953,8 @@ namespace themes {
 
         disc(d, 0.f, 0.f, 23.f * k, rgba(a.r, a.g, a.b, 0.13f));
         disc(d, 0.f, 0.f, 21.f * k, rgba(a.r, a.g, a.b, 0.18f));
+        if (th.fx == Fx::Lava) flames(d, k, t);
+
         if (th.fx == Fx::Rainbow) {
             for (int i = 0; i < 36; i++) {
                 float h = PI2 * i / 36.f + t;
@@ -944,12 +987,22 @@ namespace themes {
                 break;
             case Fx::Galaxy: {
                 auto ring = [&](float an) {
-                    float x = 24.f * std::cos(an), y = 7.f * std::sin(an);
+                    float x = 25.f * std::cos(an), y = 8.f * std::sin(an);
                     return ccp((x * 0.9f - y * 0.44f) * k, (x * 0.44f + y * 0.9f) * k);
                 };
-                for (int i = 16; i < 32; i++) d->drawSegment(ring(PI2 * i / 32.f), ring(PI2 * (i + 1) / 32.f), 0.7f * k, rgba(240, 171, 252));
-                CCPoint p = ring(t * 1.5f);
-                disc(d, p.x, p.y, 2.6f * k, rgba(255, 255, 255));
+                auto outside = [&](CCPoint p) { return std::sqrt(p.x * p.x + p.y * p.y) > 20.f * k; };
+                for (int i = 0; i < 48; i++) {
+                    CCPoint p = ring(PI2 * i / 48.f), q = ring(PI2 * (i + 1) / 48.f);
+                    // the first half of the orbit is the far one
+                    if (i < 24 && (!outside(p) || !outside(q))) continue;
+                    d->drawSegment(p, q, 0.7f * k, rgba(240, 171, 252, i < 24 ? 0.6f : 1.f));
+                }
+                float an = wrap(t * 1.5f, PI2);
+                bool far = an < PI2 / 2.f;
+                CCPoint p = ring(an);
+                if (!far || std::sqrt(p.x * p.x + p.y * p.y) > 21.f * k) {
+                    disc(d, p.x, p.y, (far ? 2.1f : 3.f) * k, rgba(255, 255, 255));
+                }
                 break;
             }
             case Fx::Aurora:
@@ -1001,9 +1054,11 @@ namespace themes {
                 }
                 break;
             case Fx::Lava:
-                for (int i = 0; i < 5; i++) {
-                    float x = (-12.f + 6.f * i) * k, h = (9.f + 4.f * std::sin(t * 6.f + i * 2.f)) * k;
-                    polygon(d, {ccp(x - 4.f * k, -16.f * k), ccp(x + 4.f * k, -16.f * k), ccp(x, -16.f * k - h)}, rgba(255, i % 2 ? 140 : 200, 30));
+                // sparks flying up (the flames are drawn before the disc)
+                for (int i = 0; i < 7; i++) {
+                    float life = wrap(t * (0.55f + 0.3f * rnd(i, 1)) + rnd(i, 2), 1.f);
+                    float x = (rnd(i, 3) - 0.5f) * 34.f + std::sin(t * 3.f + i) * 3.f;
+                    disc(d, x * k, (8.f + 30.f * life) * k, 1.5f * (1.f - life) * k, rgba(255, 220, 90, 1.f - life));
                 }
                 break;
             case Fx::Forest:
