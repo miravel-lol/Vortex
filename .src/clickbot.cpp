@@ -4,12 +4,10 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
-#include <Geode/utils/file.hpp>
+#include <Geode/fmod/fmod.hpp>
 
 #include <algorithm>
 #include <cstdlib>
-#include <span>
-#include <string>
 
 using namespace geode::prelude;
 
@@ -17,32 +15,47 @@ namespace {
     // which buttons are held, so a sound plays only when something changes
     bool s_held[4] = {};
 
-    // The game plays sounds from files, so the chosen one is written out first.
-    std::string soundFile(int pack, int slot) {
-        // written once per game launch, so an old file can never stay behind
-        static bool written[clicksounds::COUNT][4] = {};
-
-        auto const& p = clicksounds::PACKS[pack];
-        auto const& sound = slot < 3 ? p.press[slot] : p.release;
-
-        auto path = Mod::get()->getSaveDir() / fmt::format("click-{}-{}.mp3", p.file, slot);
-        if (!written[pack][slot]) {
-            auto result = file::writeBinary(path, std::span<uint8_t const>(sound.data, sound.size));
-            if (result.isErr()) {
-                log::error("Vortex: cannot write a click sound");
-                return "";
-            }
-            written[pack][slot] = true;
-        }
-        return path.string();
-    }
+    // The sounds go straight to FMOD from memory, apart from the game's own effects
+    FMOD::System* s_system = nullptr;
+    FMOD::Sound* s_sounds[clicksounds::COUNT][4] = {};
 
     void play(bool down) {
+        auto engine = FMODAudioEngine::sharedEngine();
+        if (!engine || !engine->m_system) return;
+        // if the game restarted its audio, the loaded sounds are gone with it
+        if (s_system != engine->m_system) {
+            s_system = engine->m_system;
+            for (auto& pack : s_sounds) {
+                for (auto& sound : pack) sound = nullptr;
+            }
+        }
+
+        int pack = clickbot::pack();
         int slot = down ? std::rand() % 3 : 3;
-        std::string path = soundFile(clickbot::pack(), slot);
-        if (path.empty()) return;
-        float volume = static_cast<float>(clickbot::volume()) / 10.f;
-        FMODAudioEngine::sharedEngine()->playEffect(path, 1.f, 0.f, volume);
+        auto& sound = s_sounds[pack][slot];
+        if (!sound) {
+            auto const& p = clicksounds::PACKS[pack];
+            auto const& source = slot < 3 ? p.press[slot] : p.release;
+            FMOD_CREATESOUNDEXINFO info = {};
+            info.cbsize = sizeof(info);
+            info.length = source.size;
+            auto result = s_system->createSound(
+                reinterpret_cast<char const*>(source.data),
+                FMOD_OPENMEMORY | FMOD_CREATESAMPLE | FMOD_2D | FMOD_LOOP_OFF,
+                &info, &sound
+            );
+            if (result != FMOD_OK) {
+                sound = nullptr;
+                log::error("Vortex: cannot load a click sound, FMOD error {}", static_cast<int>(result));
+                return;
+            }
+        }
+
+        // started paused, so the volume is set before the first sample is heard
+        FMOD::Channel* channel = nullptr;
+        if (s_system->playSound(sound, nullptr, true, &channel) != FMOD_OK || !channel) return;
+        channel->setVolume(static_cast<float>(clickbot::volume()) * 0.15f);
+        channel->setPaused(false);
     }
 }
 
