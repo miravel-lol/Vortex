@@ -233,30 +233,92 @@ namespace {
         bar(d, x - 4.f, y + 48.f, 8.f, 7.f, dark);
     }
 
-    void candyCane(CCDrawNode* d, float x, float y, float dir) {
-        auto white = rgba(255, 250, 248);
-        auto red = rgba(236, 70, 86);
-        std::vector<CCPoint> pts = {ccp(x, y - 4.f), ccp(x, y + 3.f), ccp(x, y + 10.f)};
-        for (int i = 1; i <= 6; i++) {
-            float a = 3.14159265f * i / 6.f;
-            pts.push_back(ccp(x + dir * 6.f * (1.f - std::cos(a)), y + 10.f + 6.f * std::sin(a)));
+    // a striped candy stick along a path: red rim, white body, slanted stripes and a gloss
+    void candyStick(CCDrawNode* d, std::vector<CCPoint> const& path, float r) {
+        auto rim = rgba(150, 24, 42);
+        auto white = rgba(255, 250, 247);
+        auto red = rgba(228, 42, 64);
+        std::vector<float> len = {0.f};
+        for (size_t i = 1; i < path.size(); i++) {
+            len.push_back(len.back() + std::hypot(path[i].x - path[i - 1].x, path[i].y - path[i - 1].y));
         }
-        for (size_t i = 0; i + 1 < pts.size(); i++) {
-            d->drawSegment(pts[i], pts[i + 1], 2.4f, i % 2 ? red : white);
+        // a point of the stick: "along" the path and "side" away from its middle
+        auto at = [&](float along, float side) {
+            size_t i = 1;
+            while (i + 1 < path.size() && len[i] < along) i++;
+            CCPoint a = path[i - 1], b = path[i];
+            float l = std::max(0.001f, len[i] - len[i - 1]);
+            float k = (along - len[i - 1]) / l;
+            float tx = (b.x - a.x) / l, ty = (b.y - a.y) / l;
+            return ccp(a.x + (b.x - a.x) * k - ty * side, a.y + (b.y - a.y) * k + tx * side);
+        };
+        for (size_t i = 1; i < path.size(); i++) d->drawSegment(path[i - 1], path[i], r + 0.9f, rim);
+        for (size_t i = 1; i < path.size(); i++) d->drawSegment(path[i - 1], path[i], r, white);
+        float skew = r * 0.8f, wide = r * 1.15f;
+        for (float a = skew; a + wide + skew <= len.back(); a += r * 2.7f) {
+            // in two pieces, so a stripe follows the bend of the hook
+            float m = a + wide * 0.5f;
+            polygon(d, {at(a - skew, -r), at(m - skew, -r), at(m + skew, r), at(a + skew, r)}, red);
+            polygon(d, {at(m - skew, -r), at(a + wide - skew, -r), at(a + wide + skew, r), at(m + skew, r)}, red);
+        }
+        for (size_t i = 1; i < path.size(); i++) {
+            float a = len[i - 1], b = len[i];
+            d->drawSegment(at(a + 0.01f, r * 0.45f), at(b, r * 0.45f), r * 0.16f, rgba(255, 255, 255, 0.75f));
         }
     }
 
-    void peppermint(CCDrawNode* d, float x, float y, float r, float angle) {
-        disc(d, x, y, r, rgba(255, 248, 246));
-        for (int i = 0; i < 4; i++) {
-            float a = angle + PI2 * i / 4.f;
-            polygon(d, {
-                ccp(x, y),
-                ccp(x + r * std::cos(a), y + r * std::sin(a)),
-                ccp(x + r * std::cos(a + 0.75f), y + r * std::sin(a + 0.75f))
-            }, rgba(234, 58, 76));
+    void candyCane(CCDrawNode* d, float x, float y, float dir, float k = 1.f) {
+        std::vector<CCPoint> pts = {ccp(x, y - 5.f * k), ccp(x, y + 3.f * k), ccp(x, y + 11.f * k)};
+        for (int i = 1; i <= 10; i++) {
+            float a = 3.14159265f * i / 10.f;
+            pts.push_back(ccp(x + dir * 7.f * k * (1.f - std::cos(a)), y + (11.f + 7.f * std::sin(a)) * k));
         }
-        disc(d, x, y, r * 0.22f, rgba(255, 248, 246));
+        pts.push_back(ccp(x + dir * 14.f * k, y + 6.f * k));
+        candyStick(d, pts, 3.f * k);
+    }
+
+    // two canes forming a heart, tied with a bow
+    void candyHeart(CCDrawNode* d, float x, float y, float k) {
+        for (float side : {-1.f, 1.f}) {
+            std::vector<CCPoint> pts;
+            for (int i = 0; i <= 26; i++) {
+                float a = 3.14159265f * (1.f - i / 26.f);
+                float sn = std::sin(a);
+                float hx = 16.f * sn * sn * sn;
+                float hy = 13.f * std::cos(a) - 5.f * std::cos(2.f * a) - 2.f * std::cos(3.f * a) - std::cos(4.f * a);
+                pts.push_back(ccp(x + side * hx * k, y + hy * k));
+            }
+            candyStick(d, pts, 3.2f * k);
+        }
+        float bx = x, by = y - 15.f * k;
+        auto bow = rgba(48, 168, 86), dark = rgba(24, 104, 52), light = rgba(128, 224, 150);
+        for (float side : {-1.f, 1.f}) {
+            polygon(d, {ccp(bx, by), ccp(bx + side * 8.f * k, by - 11.f * k), ccp(bx + side * 3.f * k, by - 12.f * k)}, dark);
+            polygon(d, {ccp(bx, by), ccp(bx + side * 12.f * k, by + 6.f * k), ccp(bx + side * 13.f * k, by - 4.f * k)}, bow);
+            polygon(d, {ccp(bx + side * 2.f * k, by + 0.5f * k), ccp(bx + side * 10.f * k, by + 3.5f * k), ccp(bx + side * 10.5f * k, by + 1.f * k)}, light);
+        }
+        disc(d, bx, by, 3.4f * k, dark);
+        disc(d, bx - 0.5f * k, by + 0.6f * k, 2.4f * k, bow);
+    }
+
+    // a round swirled candy
+    void peppermint(CCDrawNode* d, float x, float y, float r, float angle) {
+        disc(d, x, y, r + 0.9f, rgba(150, 24, 42));
+        disc(d, x, y, r, rgba(255, 250, 247));
+        auto red = rgba(228, 42, 64);
+        for (int i = 0; i < 6; i++) {
+            float base = angle + PI2 * i / 6.f;
+            auto at = [&](float part, float turn) {
+                float a = base + turn + 1.1f * part * part;
+                return ccp(x + r * part * std::cos(a), y + r * part * std::sin(a));
+            };
+            for (int k = 0; k < 5; k++) {
+                float a = k / 5.f, b = (k + 1) / 5.f;
+                polygon(d, {at(a, 0.f), at(b, 0.f), at(b, PI2 / 12.f), at(a, PI2 / 12.f)}, red);
+            }
+        }
+        disc(d, x, y, r * 0.18f, rgba(255, 250, 247));
+        oval(d, x - r * 0.36f, y + r * 0.42f, r * 0.38f, r * 0.2f, 0.7f, rgba(255, 255, 255, 0.7f));
     }
 
     // tongues of fire around the icon, all of them reaching upwards
@@ -517,7 +579,7 @@ namespace themes {
                 break;
             }
             case Fx::Sunset: {
-                float x = w * 0.72f, y = h * 0.42f + std::sin(t * 0.3f) * 6.f;
+                float x = w * 0.5f, y = h * 0.42f + std::sin(t * 0.3f) * 6.f;
                 disc(d, x, y, 58.f, rgba(253, 224, 71, 0.18f));
                 disc(d, x, y, 44.f, rgba(253, 224, 71, 0.85f));
                 for (int i = 0; i < 6; i++) {
@@ -634,7 +696,7 @@ namespace themes {
                 break;
             }
             case Fx::Synth: {
-                float cx = w * 0.62f, cy = h * 0.55f, r = 52.f;
+                float cx = w * 0.5f, cy = h * 0.55f, r = 52.f;
                 disc(d, cx, cy, r + 14.f, rgba(236, 72, 153, 0.14f));
                 // the sun is made of slices, yellow on top and pink below
                 for (int i = 0; i < 20; i++) {
@@ -705,7 +767,7 @@ namespace themes {
                 break;
             }
             case Fx::BloodMoon: {
-                float x = w * 0.73f, y = h * 0.7f;
+                float x = w * 0.5f, y = h * 0.6f;
                 float pulse = 1.f + 0.06f * std::sin(t * 1.4f);
                 disc(d, x, y, 58.f * pulse, rgba(239, 68, 68, 0.12f));
                 disc(d, x, y, 44.f * pulse, rgba(239, 68, 68, 0.2f));
@@ -810,13 +872,14 @@ namespace themes {
                 bar(d, RADIUS, -1.f, w - RADIUS * 2.f, 4.f, red);
                 garland(d, 10.f, w - 10.f, h + 2.f, t, 0);
                 garland(d, 10.f, w - 10.f, 7.f, t, 2);
-                const float stars[3] = {7.f, w * 0.64f, w - 7.f};
+                const float stars[3] = {7.f, w * 0.5f, w - 7.f};
                 for (int k = 0; k < 3; k++) {
                     float glow = 0.8f + 0.2f * std::sin(t * 2.2f + k * 2.f);
-                    disc(d, stars[k], h + 5.f, 16.f, rgba(255, 230, 80, 0.2f * glow));
-                    disc(d, stars[k], h + 5.f, 11.f, rgba(255, 235, 100, 0.25f * glow));
-                    star(d, stars[k], h + 5.f, 10.f, rgba(255, 226, 70));
-                    star(d, stars[k], h + 5.f, 5.f, rgba(255, 250, 200));
+                    float big = k == 1 ? 1.6f : 1.f, y = k == 1 ? h + 8.f : h + 5.f;
+                    disc(d, stars[k], y, 16.f * big, rgba(255, 230, 80, 0.2f * glow));
+                    disc(d, stars[k], y, 11.f * big, rgba(255, 235, 100, 0.25f * glow));
+                    star(d, stars[k], y, 10.f * big, rgba(255, 226, 70));
+                    star(d, stars[k], y, 5.f * big, rgba(255, 250, 200));
                 }
                 snowman(d, -18.f, 0.f);
                 snowman(d, w + 18.f, 0.f);
@@ -844,7 +907,7 @@ namespace themes {
                     line(d, px, h + 14.f, px, h + 20.f, 1.4f, rgba(237, 233, 254, pulse));
                 }
                 // the sun with its moon and orbit
-                float x = w * 0.66f, y = h + 3.f;
+                float x = w * 0.5f, y = h + 3.f;
                 disc(d, x, y, 27.f, rgba(250, 204, 21, 0.16f * pulse));
                 for (int i = 0; i < 10; i++) {
                     float a = PI2 * i / 10.f + t * 0.25f;
@@ -858,13 +921,18 @@ namespace themes {
                 disc(d, x, y, 10.f, rgba(255, 244, 180));
                 disc(d, x + 1.f, y + 1.f, 7.f, rgba(44, 32, 80));
                 disc(d, x + 4.f, y + 3.f, 6.f, rgba(255, 244, 180));
-                disc(d, x - 34.f, y + 2.f, 11.f, rgba(52, 40, 84));
-                disc(d, x - 37.f, y + 5.f, 3.f, rgba(86, 70, 128));
-                disc(d, x - 30.f, y - 3.f, 2.2f, rgba(86, 70, 128));
+                for (float side : {-1.f, 1.f}) {
+                    float mx = x + side * 46.f;
+                    disc(d, mx, y + 2.f, 9.f, rgba(96, 78, 150));
+                    disc(d, mx - side * 1.f, y + 2.5f, 7.8f, rgba(52, 40, 84));
+                    disc(d, mx - 2.5f, y + 4.5f, 2.2f, rgba(86, 70, 128));
+                    disc(d, mx + 2.5f, y - 0.5f, 1.6f, rgba(86, 70, 128));
+                    sparkle(d, x + side * 66.f, y + 8.f, 3.f + 2.f * pulse, rgba(255, 236, 160, pulse));
+                }
                 // tilted ring
                 auto ring = [&](float a) {
                     float px = 34.f * std::cos(a), py = 8.f * std::sin(a);
-                    return ccp(x + px * 0.95f - py * 0.3f, y + px * 0.3f + py * 0.95f);
+                    return ccp(x + px, y + py);
                 };
                 for (int i = 0; i < 28; i++) {
                     d->drawSegment(ring(PI2 * i / 28.f), ring(PI2 * (i + 1) / 28.f), 0.5f, rgba(237, 233, 254, 0.85f));
@@ -875,14 +943,10 @@ namespace themes {
                 break;
             }
             case Fx::Gingerbread: {
-                auto white = rgba(255, 248, 244), red = rgba(236, 70, 86), crust = rgba(196, 110, 50);
-                // candy cane posts
-                for (int k = 0; k < 2; k++) {
-                    float x = k ? w - 4.f : -3.f;
-                    bar(d, x, RADIUS - 4.f, 7.f, h - RADIUS * 2.f + 8.f, white);
-                    for (float y = RADIUS - 2.f; y < h - RADIUS - 6.f; y += 16.f) {
-                        polygon(d, {ccp(x, y), ccp(x + 7.f, y + 4.f), ccp(x + 7.f, y + 11.f), ccp(x, y + 7.f)}, red);
-                    }
+                auto white = rgba(255, 248, 244), crust = rgba(196, 110, 50);
+                // candy stick posts
+                for (float x : {0.f, w}) {
+                    candyStick(d, {ccp(x, RADIUS - 2.f), ccp(x, h - RADIUS + 2.f)}, 4.2f);
                 }
                 // icing on the beams
                 for (int k = 0; k < 2; k++) {
@@ -890,23 +954,31 @@ namespace themes {
                     line(d, RADIUS, y, w - RADIUS, y, 3.f, crust);
                     line(d, RADIUS, y + 3.f, w - RADIUS, y + 3.f, 0.9f, white);
                     line(d, RADIUS, y - 3.f, w - RADIUS, y - 3.f, 0.9f, white);
+                    int n = 0;
+                    for (float x = RADIUS + 6.f; x < w - RADIUS - 4.f; x += 11.f, n++) {
+                        disc(d, x, y + (k ? -3.6f : 3.6f), n % 3 ? 1.5f : 2.3f, white);
+                    }
                 }
                 static const int C[4][3] = {{120, 220, 255}, {255, 232, 100}, {130, 240, 140}, {255, 120, 220}};
+                // gumdrops, the same number on both sides of the heart
                 int i = 0;
-                for (float x = 26.f; x < w - 24.f; x += 17.f, i++) {
+                for (float off = 36.f; off < w / 2.f - 26.f; off += 17.f, i++) {
                     auto c = C[i % 4];
                     float glow = 0.6f + 0.4f * std::sin(t * 2.4f + i * 1.3f);
-                    disc(d, x, h + 3.f, 7.f, rgba(c[0], c[1], c[2], 0.22f * glow));
-                    oval(d, x, h + 2.f, 4.6f, 4.f, 0.f, rgba(c[0], c[1], c[2]), 12);
-                    disc(d, x - 1.4f, h + 3.4f, 1.1f, rgba(255, 255, 255, glow));
+                    for (float side : {-1.f, 1.f}) {
+                        float x = w / 2.f + side * off;
+                        disc(d, x, h + 3.f, 7.f, rgba(c[0], c[1], c[2], 0.22f * glow));
+                        oval(d, x, h + 2.f, 4.6f, 4.f, 0.f, rgba(c[0], c[1], c[2]), 12);
+                        disc(d, x - 1.4f, h + 3.4f, 1.1f, rgba(255, 255, 255, glow));
+                    }
                 }
-                candyCane(d, 8.f, h + 3.f, -1.f);
-                candyCane(d, w * 0.64f, h + 6.f, 1.f);
-                candyCane(d, w - 8.f, h + 3.f, 1.f);
-                peppermint(d, 3.f, h - 7.f, 8.f, t * 0.6f);
-                peppermint(d, w - 3.f, h - 7.f, 8.f, -t * 0.6f);
-                peppermint(d, 3.f, 7.f, 8.f, -t * 0.6f);
-                peppermint(d, w - 3.f, 7.f, 8.f, t * 0.6f);
+                candyCane(d, 9.f, h + 3.f, -1.f);
+                candyCane(d, w - 9.f, h + 3.f, 1.f);
+                candyHeart(d, w / 2.f, h + 9.f, 1.15f);
+                peppermint(d, 2.f, h - 8.f, 9.f, t * 0.6f);
+                peppermint(d, w - 2.f, h - 8.f, 9.f, -t * 0.6f);
+                peppermint(d, 2.f, 8.f, 9.f, -t * 0.6f);
+                peppermint(d, w - 2.f, 8.f, 9.f, t * 0.6f);
                 break;
             }
             case Fx::Crystal: {
@@ -929,8 +1001,20 @@ namespace themes {
                     polygon(d, {ccp(x - 5.f, h - 2.f), ccp(x + 5.f, h - 2.f), ccp(x + side * 2.f, h + 20.f)}, rgba(224, 231, 255, 0.95f));
                     polygon(d, {ccp(x - 2.f, h - 6.f), ccp(x + side * 8.f, h - 4.f), ccp(x + side * 15.f, h + 9.f)}, rgba(165, 180, 252, 0.95f));
                 }
-                const float sx[5] = {-6.f, w + 6.f, w * 0.64f, w + 3.f, -3.f};
-                const float sy[5] = {h * 0.7f, h * 0.36f, h + 4.f, h * 0.88f, h * 0.18f};
+                // the main cluster in the middle
+                auto shard = [&](float bx, float tipX, float tipY, float half) {
+                    polygon(d, {ccp(bx - half, h - 3.f), ccp(bx, h - 5.f), ccp(tipX, tipY)}, rgba(236, 240, 255, 0.97f));
+                    polygon(d, {ccp(bx, h - 5.f), ccp(bx + half, h - 3.f), ccp(tipX, tipY)}, rgba(150, 160, 245, 0.97f));
+                };
+                float mid = w / 2.f;
+                disc(d, mid, h + 6.f, 26.f, rgba(200, 200, 255, 0.16f));
+                shard(mid - 14.f, mid - 27.f, h + 13.f, 5.f);
+                shard(mid + 14.f, mid + 27.f, h + 13.f, 5.f);
+                shard(mid - 7.f, mid - 13.f, h + 22.f, 6.f);
+                shard(mid + 7.f, mid + 13.f, h + 22.f, 6.f);
+                shard(mid, mid, h + 31.f, 8.f);
+                const float sx[5] = {-6.f, w + 6.f, mid, w + 3.f, -3.f};
+                const float sy[5] = {h * 0.7f, h * 0.36f, h + 30.f, h * 0.88f, h * 0.18f};
                 for (int i = 0; i < 5; i++) {
                     float glow = 0.55f + 0.45f * std::sin(t * 2.f + i * 1.8f);
                     sparkle(d, sx[i], sy[i], 4.f + 6.f * glow, rgba(255, 255, 255, glow));
@@ -1151,7 +1235,7 @@ namespace themes {
                     float a0 = PI2 * i / 16.f + t * 0.5f, a1 = a0 + PI2 / 16.f;
                     d->drawSegment(P(a0, 19.f), P(a1, 19.f), 2.f * k, i % 2 ? rgba(236, 70, 86) : rgba(255, 250, 248));
                 }
-                candyCane(d, 13.f * k, 13.f * k, 1.f);
+                candyCane(d, 13.f * k, 10.f * k, 1.f, 0.85f * k);
                 break;
             case Fx::Crystal:
                 for (int i = 0; i < 3; i++) {
