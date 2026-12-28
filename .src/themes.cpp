@@ -998,10 +998,10 @@ namespace themes {
                     d->drawSegment(p, q, 0.7f * k, rgba(240, 171, 252, i < 24 ? 0.6f : 1.f));
                 }
                 float an = wrap(t * 1.5f, PI2);
-                bool far = an < PI2 / 2.f;
+                bool behind = an < PI2 / 2.f;
                 CCPoint p = ring(an);
-                if (!far || std::sqrt(p.x * p.x + p.y * p.y) > 21.f * k) {
-                    disc(d, p.x, p.y, (far ? 2.1f : 3.f) * k, rgba(255, 255, 255));
+                if (!behind || std::sqrt(p.x * p.x + p.y * p.y) > 21.f * k) {
+                    disc(d, p.x, p.y, (behind ? 2.1f : 3.f) * k, rgba(255, 255, 255));
                 }
                 break;
             }
