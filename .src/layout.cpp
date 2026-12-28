@@ -64,6 +64,8 @@ namespace {
 	// plain white, no glow, no fading; also shows blocks the creator has hidden
 	void makePlain(GameObject* object) {
 		object->m_isHide = false;
+		// invisible blocks and spikes fade out as the player gets close
+		object->m_isInvisibleBlock = false;
 		object->m_hasNoGlow = true;
 		object->m_isDontEnter = true;
 		object->m_isDontFade = true;
@@ -182,6 +184,15 @@ class $modify(LayoutPlayLayer, PlayLayer) {
 		}
 		s_farthest = nullptr;
 		PlayLayer::createObjectsFromSetupFinished();
+	}
+
+	// the game calls this to fade an invisible object; in layout mode it stays solid
+	void updateInvisibleBlock(GameObject* object, float rightFadeBound, float leftFadeBound, float rightFadeWidth, float leftFadeWidth, ccColor3B const& lbgColor) {
+		if (!s_active) {
+			PlayLayer::updateInvisibleBlock(object, rightFadeBound, leftFadeBound, rightFadeWidth, leftFadeWidth, lbgColor);
+			return;
+		}
+		object->setOpacity(255);
 	}
 
 	// a safety net for decoration that was drawn some other way
