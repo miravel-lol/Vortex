@@ -5,11 +5,9 @@
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/utils/file.hpp>
-#include <Geode/utils/string.hpp>
 
 #include <algorithm>
 #include <cstdlib>
-#include <filesystem>
 #include <span>
 #include <string>
 
@@ -21,19 +19,22 @@ namespace {
 
     // The game plays sounds from files, so the chosen one is written out first.
     std::string soundFile(int pack, int slot) {
+        // written once per game launch, so an old file can never stay behind
+        static bool written[clicksounds::COUNT][4] = {};
+
         auto const& p = clicksounds::PACKS[pack];
         auto const& sound = slot < 3 ? p.press[slot] : p.release;
 
         auto path = Mod::get()->getSaveDir() / fmt::format("click-{}-{}.mp3", p.file, slot);
-        std::error_code ec;
-        if (!std::filesystem::exists(path, ec) || std::filesystem::file_size(path, ec) != sound.size) {
+        if (!written[pack][slot]) {
             auto result = file::writeBinary(path, std::span<uint8_t const>(sound.data, sound.size));
             if (result.isErr()) {
                 log::error("Vortex: cannot write a click sound");
                 return "";
             }
+            written[pack][slot] = true;
         }
-        return utils::string::pathToString(path);
+        return path.string();
     }
 
     void play(bool down) {

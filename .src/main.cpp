@@ -11,6 +11,7 @@
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/HardStreak.hpp>
 
+#include "clickbot.hpp"
 #include "layout.hpp"
 #include "macro.hpp"
 #include "stepper.hpp"
@@ -111,7 +112,7 @@ class $modify(VortexSpeed, CCScheduler) {
 // ---------------------------------------------------------------
 
 static const float PI_F = 3.14159265f;
-static const char* VORTEX_VERSION = "v0.18.0";
+static const char* VORTEX_VERSION = "v0.19.0";
 
 static const int PALETTE_COUNT = 10;
 static const ccColor3B PALETTE[PALETTE_COUNT] = {
@@ -174,15 +175,15 @@ static ccColor4F whiteA(float a) {
 static const int TAB_COUNT = 6;
 enum Page {
 	PAGE_CHEATS, PAGE_VISUAL, PAGE_PRACTICE, PAGE_INTERFACE, PAGE_MACRO, PAGE_SETTINGS,
-	PAGE_SPEED, PAGE_CPS, PAGE_RENAME, PAGE_THEMES, PAGE_COUNT
+	PAGE_SPEED, PAGE_CPS, PAGE_RENAME, PAGE_THEMES, PAGE_CLICKS, PAGE_COUNT
 };
 
 static const char* PAGE_TITLES[PAGE_COUNT] = {
-	"Cheats", "Visual", "Practice", "Interface", "Macro", "Settings", "Speed", "Autoclick", "Rename", "Themes"
+	"Cheats", "Visual", "Practice", "Interface", "Macro", "Settings", "Speed", "Autoclick", "Rename", "Themes", "Clickbot"
 };
 static const char* PAGE_HINTS[PAGE_COUNT] = {
 	"Game advantages", "Icon, level and effects", "Training tools", "Labels and buttons",
-	"Record and replay", "Look of the menu", "From 0.01x to 10x", "Clicks per second", "Latin letters and digits", "Flip through and apply"
+	"Record and replay", "Look of the menu", "From 0.01x to 10x", "Clicks per second", "Latin letters and digits", "Flip through and apply", "Keyboard sounds for clicks"
 };
 
 // every tile of the menu
@@ -192,7 +193,7 @@ enum Tile {
 	TILE_STEPPER, TILE_HITBOXES, TILE_TRAJECTORY, TILE_LINE, TILE_RESPAWN, TILE_STARTPOS,
 	TILE_ATTEMPTS, TILE_MARKERS, TILE_TESTMODE, TILE_FPS, TILE_EXIT, TILE_PERCENT, TILE_CPSCOUNT,
 	TILE_RECORD, TILE_PLAY, TILE_SAVE, TILE_GDR, TILE_LOAD,
-	TILE_ANIMATION, TILE_THEME, TILE_COUNT
+	TILE_ANIMATION, TILE_THEME, TILE_CLICKBOT, TILE_COUNT
 };
 
 // ---------------------------------------------------------------
@@ -594,11 +595,13 @@ protected:
 	TextInput* m_nameInput = nullptr;
 	CCLabelBMFont* m_cpsLabel = nullptr;
 	CCLabelBMFont* m_macroName = nullptr;
+	CCLabelBMFont* m_packLabel = nullptr;
+	CCLabelBMFont* m_volumeLabel = nullptr;
 	std::vector<std::string> m_macros;
 	int m_macroIndex = 0;
 	int m_page = PAGE_CHEATS;
 
-	bool init() {
+	bool init() override {
 		if (!Popup::init(W, H)) return false;
 
 		this->setID("vortex-popup"_spr);
@@ -619,6 +622,7 @@ protected:
 		this->buildCpsPage();
 		this->buildRenamePage();
 		this->buildThemesPage();
+		this->buildClicksPage();
 
 		this->applyColors();
 		this->refreshTiles();
@@ -888,6 +892,7 @@ protected:
 			case TILE_NOCLIP: return isNoclip();
 			case TILE_SPEED: return getSpeed() != 1.f;
 			case TILE_AUTOCLICK: return opt("autoclick");
+			case TILE_CLICKBOT: return opt("clickbot");
 			case TILE_RESPAWN: return opt("quick-respawn");
 			case TILE_EXIT: return opt("confirm-exit");
 			case TILE_LAYOUT: return opt("layout");
@@ -954,6 +959,7 @@ protected:
 			case TILE_LOAD: return "The one shown above";
 			case TILE_ANIMATION: return on ? "Moving" : "Still";
 			case TILE_THEME: return themes::name(themes::current());
+			case TILE_CLICKBOT: return fmt::format("{}, {}", on ? "On" : "Off", clickbot::packName(clickbot::pack()));
 			default: return "";
 		}
 	}
@@ -1044,6 +1050,7 @@ protected:
 				this->applyBackground();
 				break;
 			case TILE_THEME: this->openThemes(); break;
+			case TILE_CLICKBOT: this->flipOpt("clickbot"); break;
 			default: break;
 		}
 		this->refreshTiles();
@@ -1066,6 +1073,7 @@ protected:
 		this->addTile(PAGE_CHEATS, 1, 0, TILE_AUTOCLICK, "Autoclick", PAGE_CPS);
 		this->addTile(PAGE_CHEATS, 1, 1, TILE_ACCURACY, "Noclip accuracy");
 		this->addTile(PAGE_CHEATS, 2, 0, TILE_MUSIC, "Music speed");
+		this->addTile(PAGE_CHEATS, 2, 1, TILE_CLICKBOT, "Clickbot", PAGE_CLICKS);
 	}
 
 	void buildVisualPage() {
@@ -1413,6 +1421,87 @@ protected:
 
 	void onPickColor2(CCObject* sender) {
 		this->pickColor(2, sender);
+	}
+
+	// ----- clickbot -----
+
+	void buildClicksPage() {
+		auto node = m_pages[PAGE_CLICKS];
+		float middle = LEFT + WIDTH / 2.f;
+
+		for (int row = 0; row < 2; row++) {
+			auto card = makeRoundedNode(WIDTH, 52.f, 12.f, ccc4f(0.f, 0.f, 0.f, 0.35f), 0.5f, whiteA(0.12f));
+			card->setPosition(ccp(LEFT, rowY(row) - 26.f));
+			node->addChild(card);
+		}
+
+		m_packLabel = uiLabel("", 0.85f);
+		m_packLabel->setPosition(ccp(middle, rowY(0)));
+		node->addChild(m_packLabel, 1);
+
+		m_volumeLabel = uiLabel("", 0.75f);
+		m_volumeLabel->setPosition(ccp(middle, rowY(1)));
+		node->addChild(m_volumeLabel, 1);
+
+		auto menu = m_menus[PAGE_CLICKS];
+		this->addButton(menu, this->roundButton("<", 36.f, 36.f, 0.9f), ccp(LEFT + 26.f, rowY(0)),
+			menu_selector(CheatMenuPopup::onPackPrev));
+		this->addButton(menu, this->roundButton(">", 36.f, 36.f, 0.9f), ccp(LEFT + WIDTH - 26.f, rowY(0)),
+			menu_selector(CheatMenuPopup::onPackNext));
+		this->addButton(menu, this->roundButton("-", 36.f, 36.f, 0.9f), ccp(LEFT + 26.f, rowY(1)),
+			menu_selector(CheatMenuPopup::onVolumeDown));
+		this->addButton(menu, this->roundButton("+", 36.f, 36.f, 0.9f), ccp(LEFT + WIDTH - 26.f, rowY(1)),
+			menu_selector(CheatMenuPopup::onVolumeUp));
+		this->addButton(menu, this->roundButton("Listen", 130.f, 40.f, 0.8f), ccp(middle, rowY(2)),
+			menu_selector(CheatMenuPopup::onListen));
+		this->addButton(menu, this->roundButton("Back", 100.f, 34.f, 0.75f), ccp(middle, rowY(3)),
+			menu_selector(CheatMenuPopup::onBack));
+		this->refreshClicks();
+	}
+
+	void refreshClicks() {
+		m_packLabel->setString(clickbot::packName(clickbot::pack()));
+		m_packLabel->limitLabelWidth(200.f, 0.85f, 0.3f);
+		m_volumeLabel->setString(fmt::format("Volume {}", clickbot::volume()).c_str());
+		this->refreshTiles();
+	}
+
+	// a press now and the release a moment later, like a real key
+	void onListen(CCObject*) {
+		clickbot::test(true);
+		this->runAction(CCSequence::create(
+			CCDelayTime::create(0.11f),
+			CCCallFunc::create(this, callfunc_selector(CheatMenuPopup::listenRelease)),
+			nullptr
+		));
+	}
+
+	void listenRelease() {
+		clickbot::test(false);
+	}
+
+	void onPackPrev(CCObject*) {
+		clickbot::setPack(clickbot::pack() - 1);
+		this->refreshClicks();
+		this->onListen(nullptr);
+	}
+
+	void onPackNext(CCObject*) {
+		clickbot::setPack(clickbot::pack() + 1);
+		this->refreshClicks();
+		this->onListen(nullptr);
+	}
+
+	void onVolumeDown(CCObject*) {
+		clickbot::setVolume(clickbot::volume() - 1);
+		this->refreshClicks();
+		this->onListen(nullptr);
+	}
+
+	void onVolumeUp(CCObject*) {
+		clickbot::setVolume(clickbot::volume() + 1);
+		this->refreshClicks();
+		this->onListen(nullptr);
 	}
 
 	// ----- theme picker -----
