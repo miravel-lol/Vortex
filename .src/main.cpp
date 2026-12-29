@@ -12,6 +12,7 @@
 #include <Geode/modify/HardStreak.hpp>
 
 #include "clickbot.hpp"
+#include "features.hpp"
 #include "layout.hpp"
 #include "macro.hpp"
 #include "stepper.hpp"
@@ -46,7 +47,7 @@ static bool anyCheatActive() {
 		macro::isPlaying() || macro::usedThisAttempt() ||
 		opt("trajectory") || trajectory::usedThisAttempt() ||
 		opt("frame-step") || stepper::usedThisAttempt() ||
-		layout::active();
+		layout::active() || features::tps() > 240 || features::usedTpsThisAttempt();
 }
 
 static void applySpeed(float speed) {
@@ -112,7 +113,7 @@ class $modify(VortexSpeed, CCScheduler) {
 // ---------------------------------------------------------------
 
 static const float PI_F = 3.14159265f;
-static const char* VORTEX_VERSION = "v0.19.0";
+static const char* VORTEX_VERSION = "v0.20.0";
 
 static const int PALETTE_COUNT = 10;
 static const ccColor3B PALETTE[PALETTE_COUNT] = {
@@ -172,18 +173,18 @@ static ccColor4F whiteA(float a) {
 }
 
 // The tabs on the left, then the pages opened by a tile's "..." button.
-static const int TAB_COUNT = 6;
+static const int TAB_COUNT = 7;
 enum Page {
-	PAGE_CHEATS, PAGE_VISUAL, PAGE_PRACTICE, PAGE_INTERFACE, PAGE_MACRO, PAGE_SETTINGS,
-	PAGE_SPEED, PAGE_CPS, PAGE_RENAME, PAGE_THEMES, PAGE_CLICKS, PAGE_COUNT
+	PAGE_FAVORITES, PAGE_CHEATS, PAGE_VISUAL, PAGE_PRACTICE, PAGE_INTERFACE, PAGE_MACRO, PAGE_SETTINGS,
+	PAGE_SPEED, PAGE_CPS, PAGE_RENAME, PAGE_THEMES, PAGE_CLICKS, PAGE_PRACTICE2, PAGE_STATS, PAGE_COUNT
 };
 
 static const char* PAGE_TITLES[PAGE_COUNT] = {
-	"Cheats", "Visual", "Practice", "Interface", "Macro", "Settings", "Speed", "Autoclick", "Rename", "Themes", "Clickbot"
+	"Favorites", "Cheats", "Visual", "Practice", "Interface", "Macro", "Settings", "Speed", "Autoclick", "Rename", "Themes", "Clickbot", "Practice", "Level stats"
 };
 static const char* PAGE_HINTS[PAGE_COUNT] = {
-	"Game advantages", "Icon, level and effects", "Training tools", "Labels and buttons",
-	"Record and replay", "Look of the menu", "From 0.01x to 10x", "Clicks per second", "Latin letters and digits", "Flip through and apply", "Keyboard sounds for clicks"
+	"Your pinned tiles", "Game advantages", "Icon, level and effects", "Training tools", "Labels and buttons",
+	"Record and replay", "Look of the menu", "From 0.01x to 10x", "Clicks per second", "Latin letters and digits", "Flip through and apply", "Keyboard sounds for clicks", "New training tools", "Last played level"
 };
 
 // every tile of the menu
@@ -193,7 +194,9 @@ enum Tile {
 	TILE_STEPPER, TILE_HITBOXES, TILE_TRAJECTORY, TILE_LINE, TILE_RESPAWN, TILE_STARTPOS,
 	TILE_ATTEMPTS, TILE_MARKERS, TILE_TESTMODE, TILE_FPS, TILE_EXIT, TILE_PERCENT, TILE_CPSCOUNT,
 	TILE_RECORD, TILE_PLAY, TILE_SAVE, TILE_GDR, TILE_LOAD,
-	TILE_ANIMATION, TILE_THEME, TILE_CLICKBOT, TILE_COUNT
+	TILE_ANIMATION, TILE_THEME, TILE_CLICKBOT,
+	TILE_TRAIL, TILE_SMARTSTART, TILE_GHOST, TILE_AUTOCP, TILE_STATS, TILE_CLICKSHOW, TILE_TPS,
+	TILE_COUNT
 };
 
 // ---------------------------------------------------------------
@@ -563,8 +566,11 @@ protected:
 		CCDrawNode* dot = nullptr;
 		CCLabelBMFont* sub = nullptr;
 		CCNode* button = nullptr;
+		CCNode* more = nullptr;
+		CCDrawNode* pin = nullptr;  // star shown while favorites are edited
 		float width = 0.f;
 	};
+	static constexpr int FAVORITE_MAX = 8;
 
 	static float rowY(int row) {
 		return H - 46.f - TILE_H / 2.f - 56.f * static_cast<float>(row);
@@ -573,7 +579,7 @@ protected:
 		return LEFT + TILE_W / 2.f + (TILE_W + 6.f) * static_cast<float>(col);
 	}
 	static float tabY(int i) {
-		return 208.f - 32.f * static_cast<float>(i);
+		return 208.f - 28.f * static_cast<float>(i);
 	}
 
 	themes::View* m_background = nullptr;
@@ -590,6 +596,18 @@ protected:
 	CCLabelBMFont* m_title = nullptr;
 	CCLabelBMFont* m_hint = nullptr;
 	TileView m_tiles[TILE_COUNT];
+	std::string m_titles[TILE_COUNT];
+	int m_moreOf[TILE_COUNT] = {};
+	bool m_pinnable[TILE_COUNT] = {};
+	// copies of the pinned tiles on the Favorites page
+	std::vector<std::pair<int, TileView>> m_favoriteTiles;
+	CCLabelBMFont* m_favoritesEmpty = nullptr;
+	CCNode* m_done = nullptr;
+	bool m_editing = false;
+	// level statistics
+	CCLabelBMFont* m_statsName = nullptr;
+	CCLabelBMFont* m_statsNumbers[2] = {};
+	CCDrawNode* m_statsChart = nullptr;
 	CCDrawNode* m_markers[2] = {};
 	TextInput* m_speedInput = nullptr;
 	TextInput* m_nameInput = nullptr;
@@ -623,6 +641,9 @@ protected:
 		this->buildRenamePage();
 		this->buildThemesPage();
 		this->buildClicksPage();
+		this->buildPractice2Page();
+		this->buildStatsPage();
+		this->buildFavoritesPage();
 
 		this->applyColors();
 		this->refreshTiles();
@@ -801,18 +822,23 @@ protected:
 			this->refreshTiles();
 		}
 		m_page = page;
+		if (page == PAGE_FAVORITES) this->rebuildFavorites();
+		if (page == PAGE_STATS) this->refreshStats();
 		if (m_preview) m_preview->front()->setVisible(page == PAGE_THEMES);
 		for (int i = 0; i < PAGE_COUNT; i++) m_pages[i]->setVisible(i == page);
 
 		m_title->setString(PAGE_TITLES[page]);
 		m_hint->setString(PAGE_HINTS[page]);
 		m_hint->setScale(0.6f);
+		if (m_editing) m_hint->setString("Tap tiles to pin or unpin");
 		if (page == PAGE_MACRO) this->refreshStatus();
+		this->showDone();
 
 		// a "..." page belongs to the Cheats tab
 		int tab = page < TAB_COUNT ? page
 			: page == PAGE_RENAME ? PAGE_MACRO
 			: page == PAGE_THEMES ? PAGE_SETTINGS
+			: page == PAGE_PRACTICE2 || page == PAGE_STATS ? PAGE_PRACTICE
 			: PAGE_CHEATS;
 		for (int i = 0; i < TAB_COUNT; i++) m_tabLabels[i]->setOpacity(i == tab ? 255 : 150);
 
@@ -848,9 +874,16 @@ protected:
 	// A tile with a name and a line under it. With "more" set, a narrow "..." button
 	// on its right opens that page.
 	void addTile(int page, int row, int col, int tile, char const* title, int more = -1, float width = TILE_W) {
+		m_titles[tile] = title;
+		m_moreOf[tile] = more;
+		m_pinnable[tile] = page != PAGE_MACRO && page != PAGE_SETTINGS;
+		m_tiles[tile] = this->makeTile(page, row, col, tile, title, more, width);
+	}
+
+	TileView makeTile(int page, int row, int col, int tile, char const* title, int more, float width) {
 		float main = more >= 0 ? width - MORE_W - 2.f : width;
 		float left = colX(col) - TILE_W / 2.f;
-		auto& view = m_tiles[tile];
+		TileView view;
 		view.width = main;
 
 		auto node = boxNode(main, TILE_H);
@@ -873,18 +906,33 @@ protected:
 		view.sub->setPosition(ccp(11.f, 15.f));
 		node->addChild(view.sub, 1);
 
+		view.pin = CCDrawNode::create();
+		CCPoint star[10];
+		for (int i = 0; i < 10; i++) {
+			float a = PI_F / 2.f + PI_F * static_cast<float>(i) / 5.f;
+			float r = i % 2 ? 3.f : 6.5f;
+			star[i] = ccp(main - 13.f + r * std::cos(a), 14.f + r * std::sin(a));
+		}
+		for (int i = 0; i < 10; i += 2) {
+			CCPoint tip[4] = {ccp(main - 13.f, 14.f), star[(i + 9) % 10], star[i], star[i + 1]};
+			view.pin->drawPolygon(tip, 4, ccc4f(1.f, 0.85f, 0.2f, 1.f), 0.f, NO_BORDER);
+		}
+		view.pin->setVisible(false);
+		node->addChild(view.pin, 2);
+
 		view.button = this->addButton(
 			m_menus[page], node, ccp(left + main / 2.f, rowY(row)),
 			menu_selector(CheatMenuPopup::onTile), tile, 1.05f
 		);
 
 		if (more >= 0) {
-			this->addButton(
+			view.more = this->addButton(
 				m_menus[page], this->roundButton("...", MORE_W, TILE_H, 0.8f),
 				ccp(left + width - MORE_W / 2.f, rowY(row)),
 				menu_selector(CheatMenuPopup::onMore), more
 			);
 		}
+		return view;
 	}
 
 	bool tileOn(int tile) {
@@ -918,6 +966,12 @@ protected:
 			case TILE_RECORD: return macro::isRecording();
 			case TILE_PLAY: return macro::isPlaying();
 			case TILE_ANIMATION: return isAnimated();
+			case TILE_TRAIL: return opt("hit-trail");
+			case TILE_SMARTSTART: return opt("smart-start");
+			case TILE_GHOST: return opt("ghost");
+			case TILE_AUTOCP: return features::autoCheckpointDelay() > 0.f;
+			case TILE_CLICKSHOW: return opt("clicks-show");
+			case TILE_TPS: return features::tps() > 240;
 			default: return false;
 		}
 	}
@@ -960,29 +1014,274 @@ protected:
 			case TILE_ANIMATION: return on ? "Moving" : "Still";
 			case TILE_THEME: return themes::name(themes::current());
 			case TILE_CLICKBOT: return fmt::format("{}, {}", on ? "On" : "Off", clickbot::packName(clickbot::pack()));
+			case TILE_TRAIL: return "Path and hit spot";
+			case TILE_SMARTSTART: return "Retry from death";
+			case TILE_GHOST: return "Your best attempt";
+			case TILE_AUTOCP:
+				return on ? fmt::format("Every {:g} s", features::autoCheckpointDelay()) : std::string("Off");
+			case TILE_STATS: return "Deaths and time";
+			case TILE_CLICKSHOW: return "Buttons on screen";
+			case TILE_TPS:
+				return on ? fmt::format("{} TPS", features::tps()) : std::string("Off, experimental");
 			default: return "";
 		}
 	}
 
 	// redraws every tile; only runs after a tap
 	void refreshTiles() {
-		for (int i = 0; i < TILE_COUNT; i++) {
-			auto& view = m_tiles[i];
-			if (!view.bg) continue;
-			bool on = this->tileOn(i);
-			// themes color the frames of the tiles
-			ccColor3B accent = themes::accent(m_shownTheme);
-			float edge = m_shownTheme == 0 ? (on ? 0.90f : 0.18f) : (on ? 1.f : 0.6f);
-			redraw(
-				view.bg, view.width, TILE_H, 10.f,
-				on ? whiteA(0.30f) : ccc4f(0.f, 0.f, 0.f, 0.26f),
-				on ? 0.9f : 0.5f,
-				tint(accent, edge)
-			);
-			view.dot->setVisible(on);
-			view.sub->setString(this->tileText(i).c_str());
-			view.sub->limitLabelWidth(view.width - 18.f, 0.56f, 0.2f);
+		for (int i = 0; i < TILE_COUNT; i++) this->refreshTile(i, m_tiles[i]);
+		for (auto& [tile, view] : m_favoriteTiles) this->refreshTile(tile, view);
+	}
+
+	void refreshTile(int tile, TileView& view) {
+		if (!view.bg) return;
+		bool on = this->tileOn(tile);
+		// themes color the frames of the tiles
+		ccColor3B accent = themes::accent(m_shownTheme);
+		float edge = m_shownTheme == 0 ? (on ? 0.90f : 0.18f) : (on ? 1.f : 0.6f);
+		redraw(
+			view.bg, view.width, TILE_H, 10.f,
+			on ? whiteA(0.30f) : ccc4f(0.f, 0.f, 0.f, 0.26f),
+			on ? 0.9f : 0.5f,
+			tint(accent, edge)
+		);
+		view.dot->setVisible(on);
+		view.pin->setVisible(m_editing && this->isFavorite(tile));
+		view.sub->setString(this->tileText(tile).c_str());
+		view.sub->limitLabelWidth(view.width - 18.f, 0.56f, 0.2f);
+	}
+
+	// ----- favorites -----
+
+	std::vector<int> favorites() {
+		std::vector<int> list;
+		std::string saved = Mod::get()->getSavedValue<std::string>("favorites", "");
+		int value = -1;
+		for (char c : saved + ",") {
+			if (c >= '0' && c <= '9') {
+				value = (value < 0 ? 0 : value * 10) + (c - '0');
+			} else {
+				if (value >= 0 && value < TILE_COUNT && m_pinnable[value]) list.push_back(value);
+				value = -1;
+			}
 		}
+		return list;
+	}
+
+	bool isFavorite(int tile) {
+		auto list = this->favorites();
+		return std::find(list.begin(), list.end(), tile) != list.end();
+	}
+
+	void toggleFavorite(int tile) {
+		auto list = this->favorites();
+		auto it = std::find(list.begin(), list.end(), tile);
+		if (it != list.end()) {
+			list.erase(it);
+		} else if (static_cast<int>(list.size()) >= FAVORITE_MAX) {
+			this->notify("Only 8 tiles fit");
+			return;
+		} else {
+			list.push_back(tile);
+		}
+		std::string saved;
+		for (int value : list) saved += fmt::format("{},", value);
+		Mod::get()->setSavedValue<std::string>("favorites", saved);
+	}
+
+	void buildFavoritesPage() {
+		float middle = LEFT + WIDTH / 2.f;
+		m_favoritesEmpty = uiLabel("Press Edit, then tap tiles", 0.7f);
+		m_favoritesEmpty->setPosition(ccp(middle, rowY(1)));
+		m_pages[PAGE_FAVORITES]->addChild(m_favoritesEmpty, 1);
+
+		this->addButton(
+			m_menus[PAGE_FAVORITES], this->roundButton("Edit", 48.f, 26.f, 0.7f), ccp(W - 68.f, H - 23.f),
+			menu_selector(CheatMenuPopup::onEditFavorites)
+		);
+		// shown on every tab while editing
+		m_done = this->addButton(
+			m_springMenu, this->roundButton("Done", 50.f, 26.f, 0.7f), ccp(W - 122.f, H - 23.f),
+			menu_selector(CheatMenuPopup::onDoneFavorites)
+		);
+		m_done->setVisible(false);
+		static_cast<CCMenuItem*>(m_done)->setEnabled(false);
+		this->rebuildFavorites();
+	}
+
+	void rebuildFavorites() {
+		for (auto& [tile, view] : m_favoriteTiles) {
+			if (view.button) view.button->removeFromParent();
+			if (view.more) view.more->removeFromParent();
+		}
+		m_favoriteTiles.clear();
+		if (!m_favoritesEmpty) return;
+
+		auto list = this->favorites();
+		for (int i = 0; i < static_cast<int>(list.size()) && i < FAVORITE_MAX; i++) {
+			int tile = list[i];
+			auto view = this->makeTile(
+				PAGE_FAVORITES, i / 2, i % 2, tile, m_titles[tile].c_str(), m_moreOf[tile], TILE_W
+			);
+			m_favoriteTiles.push_back({tile, view});
+		}
+		m_favoritesEmpty->setVisible(list.empty());
+		this->refreshTiles();
+	}
+
+	// the Macro page has its export button where Done would be
+	void showDone() {
+		if (!m_done) return;
+		bool shown = m_editing && m_page != PAGE_MACRO && m_page != PAGE_RENAME;
+		m_done->setVisible(shown);
+		static_cast<CCMenuItem*>(m_done)->setEnabled(shown);
+	}
+
+	void setEditing(bool on) {
+		m_editing = on;
+		this->refreshTiles();
+	}
+
+	void onEditFavorites(CCObject*) {
+		this->setEditing(true);
+		this->showPage(PAGE_CHEATS, true);
+	}
+
+	void onDoneFavorites(CCObject*) {
+		this->setEditing(false);
+		this->showPage(PAGE_FAVORITES, true);
+	}
+
+	// ----- second practice page and statistics -----
+
+	void buildPractice2Page() {
+		this->addTile(PAGE_PRACTICE2, 0, 0, TILE_TRAIL, "Hitbox trail");
+		this->addTile(PAGE_PRACTICE2, 0, 1, TILE_GHOST, "Best ghost");
+		this->addTile(PAGE_PRACTICE2, 1, 0, TILE_SMARTSTART, "Smart StartPos");
+		this->addTile(PAGE_PRACTICE2, 1, 1, TILE_AUTOCP, "Auto checkpoints");
+		this->addTile(PAGE_PRACTICE2, 2, 0, TILE_STATS, "Level stats");
+
+		// the two pages of the Practice tab
+		this->addButton(
+			m_menus[PAGE_PRACTICE], this->roundButton("1/2 >", 50.f, 26.f, 0.65f), ccp(W - 68.f, H - 23.f),
+			menu_selector(CheatMenuPopup::onMore), PAGE_PRACTICE2
+		);
+		this->addButton(
+			m_menus[PAGE_PRACTICE2], this->roundButton("< 2/2", 50.f, 26.f, 0.65f), ccp(W - 68.f, H - 23.f),
+			menu_selector(CheatMenuPopup::onMore), PAGE_PRACTICE
+		);
+	}
+
+	void buildStatsPage() {
+		auto node = m_pages[PAGE_STATS];
+		float middle = LEFT + WIDTH / 2.f;
+
+		m_statsName = uiLabel("", 0.8f);
+		m_statsName->setPosition(ccp(middle, 208.f));
+		node->addChild(m_statsName, 1);
+
+		for (int i = 0; i < 2; i++) {
+			m_statsNumbers[i] = uiLabel("", 0.6f);
+			m_statsNumbers[i]->setPosition(ccp(middle, 186.f - 18.f * static_cast<float>(i)));
+			node->addChild(m_statsNumbers[i], 1);
+		}
+
+		auto card = makeRoundedNode(WIDTH, 102.f, 10.f, ccc4f(0.f, 0.f, 0.f, 0.35f), 0.5f, whiteA(0.12f));
+		card->setPosition(ccp(LEFT, 48.f));
+		node->addChild(card);
+
+		m_statsChart = CCDrawNode::create();
+		node->addChild(m_statsChart, 1);
+
+		auto caption = uiLabel("Where you die", 0.55f);
+		caption->setPosition(ccp(middle, 140.f));
+		node->addChild(caption, 2);
+		char const* marks[3] = {"0%", "50%", "100%"};
+		for (int i = 0; i < 3; i++) {
+			auto mark = uiLabel(marks[i], 0.45f);
+			mark->setPosition(ccp(LEFT + 18.f + (WIDTH - 36.f) * static_cast<float>(i) / 2.f, 56.f));
+			node->addChild(mark, 2);
+		}
+
+		this->addButton(
+			m_menus[PAGE_STATS], this->roundButton("Reset", 90.f, 30.f, 0.7f), ccp(middle - 55.f, 26.f),
+			menu_selector(CheatMenuPopup::onStatsReset)
+		);
+		this->addButton(
+			m_menus[PAGE_STATS], this->roundButton("Back", 90.f, 30.f, 0.7f), ccp(middle + 55.f, 26.f),
+			menu_selector(CheatMenuPopup::onMore), PAGE_PRACTICE2
+		);
+	}
+
+	void refreshStats() {
+		if (!m_statsName) return;
+		auto const& stats = features::stats();
+		std::string name = features::statsName();
+		m_statsName->setString(name.empty() ? "Play a level first" : name.c_str());
+		m_statsName->limitLabelWidth(260.f, 0.8f, 0.3f);
+
+		int minutes = static_cast<int>(stats.seconds) / 60;
+		m_statsNumbers[0]->setString(
+			fmt::format("Deaths {}   Completed {}", stats.deaths, stats.completes).c_str()
+		);
+		m_statsNumbers[1]->setString(
+			fmt::format("Best {:.1f}%   Time {}h {}m", stats.best, minutes / 60, minutes % 60).c_str()
+		);
+
+		int most = 1;
+		for (int bin : stats.bins) most = std::max(most, bin);
+		m_statsChart->clear();
+		ccColor3B accent = themes::accent(m_shownTheme);
+		float step = (WIDTH - 20.f) / 20.f;
+		for (int i = 0; i < 20; i++) {
+			float height = 66.f * static_cast<float>(stats.bins[i]) / static_cast<float>(most);
+			// an empty place keeps a thin line
+			height = std::max(height, 1.5f);
+			float x = LEFT + 10.f + step * static_cast<float>(i);
+			CCPoint bar[4] = {
+				ccp(x + 1.5f, 66.f), ccp(x + step - 1.5f, 66.f),
+				ccp(x + step - 1.5f, 66.f + height), ccp(x + 1.5f, 66.f + height)
+			};
+			m_statsChart->drawPolygon(bar, 4, tint(accent, stats.bins[i] ? 0.95f : 0.3f), 0.f, NO_BORDER);
+		}
+	}
+
+	void onStatsReset(CCObject*) {
+		Ref<CheatMenuPopup> self = this;
+		VortexConfirm::ask(
+			"Reset statistics?", "The numbers of this level will be erased.", "Keep", "Reset",
+			[self]() {
+				features::resetStats();
+				self->refreshStats();
+			}
+		);
+	}
+
+	// ----- GDR export -----
+
+	void onExportGdr(CCObject*) {
+		if (!macro::hasInputs()) {
+			this->notify("Record or load a macro first");
+			return;
+		}
+		async::spawn(
+			file::pick(file::PickMode::SaveFile, file::FilePickOptions {
+				.defaultPath = asp::fs::Path(macro::exportName()),
+				.filters = { file::FilePickOptions::Filter {
+					.description = "GDR macro",
+					.files = { "*.gdr" },
+				}}
+			}),
+			[](file::PickResult result) {
+				if (result.isErr()) {
+					Notification::create("Could not open the file picker", NotificationIcon::Error)->show();
+					return;
+				}
+				auto picked = std::move(result).unwrap();
+				if (!picked) return;  // cancelled
+				Notification::create(macro::exportGdr(picked->string()), NotificationIcon::Info, 3.f)->show();
+			}
+		);
 	}
 
 	void flipOpt(char const* name) {
@@ -991,6 +1290,19 @@ protected:
 
 	void onTile(CCObject* sender) {
 		int tile = static_cast<CCNode*>(sender)->getTag();
+		if (m_editing && m_pinnable[tile]) {
+			this->toggleFavorite(tile);
+			this->refreshTiles();
+			// the list is rebuilt after the tapped button is done
+			if (m_page == PAGE_FAVORITES) {
+				this->runAction(CCSequence::create(
+					CCDelayTime::create(0.f),
+					CCCallFunc::create(this, callfunc_selector(CheatMenuPopup::rebuildFavorites)),
+					nullptr
+				));
+			}
+			return;
+		}
 		switch (tile) {
 			case TILE_NOCLIP: Mod::get()->setSavedValue<bool>("noclip", !isNoclip()); break;
 			case TILE_SPEED: {
@@ -1051,6 +1363,13 @@ protected:
 				break;
 			case TILE_THEME: this->openThemes(); break;
 			case TILE_CLICKBOT: this->flipOpt("clickbot"); break;
+			case TILE_TRAIL: this->flipOpt("hit-trail"); break;
+			case TILE_SMARTSTART: this->flipOpt("smart-start"); break;
+			case TILE_GHOST: this->flipOpt("ghost"); break;
+			case TILE_AUTOCP: features::cycleAutoCheckpoint(); break;
+			case TILE_STATS: this->showPage(PAGE_STATS, true); break;
+			case TILE_CLICKSHOW: this->flipOpt("clicks-show"); break;
+			case TILE_TPS: features::cycleTps(); break;
 			default: break;
 		}
 		this->refreshTiles();
@@ -1074,6 +1393,7 @@ protected:
 		this->addTile(PAGE_CHEATS, 1, 1, TILE_ACCURACY, "Noclip accuracy");
 		this->addTile(PAGE_CHEATS, 2, 0, TILE_MUSIC, "Music speed");
 		this->addTile(PAGE_CHEATS, 2, 1, TILE_CLICKBOT, "Clickbot", PAGE_CLICKS);
+		this->addTile(PAGE_CHEATS, 3, 0, TILE_TPS, "TPS bypass");
 	}
 
 	void buildVisualPage() {
@@ -1104,9 +1424,14 @@ protected:
 		this->addTile(PAGE_INTERFACE, 2, 0, TILE_EXIT, "Confirm exit");
 		this->addTile(PAGE_INTERFACE, 2, 1, TILE_PERCENT, "Exact percent");
 		this->addTile(PAGE_INTERFACE, 3, 0, TILE_CPSCOUNT, "CPS counter");
+		this->addTile(PAGE_INTERFACE, 3, 1, TILE_CLICKSHOW, "Click display");
 	}
 
 	void buildMacroPage() {
+		this->addButton(
+			m_menus[PAGE_MACRO], this->roundButton("Export GDR", 92.f, 26.f, 0.65f), ccp(W - 89.f, H - 23.f),
+			menu_selector(CheatMenuPopup::onExportGdr)
+		);
 		this->addTile(PAGE_MACRO, 0, 0, TILE_RECORD, "Record");
 		this->addTile(PAGE_MACRO, 0, 1, TILE_PLAY, "Play");
 		this->addTile(PAGE_MACRO, 1, 0, TILE_SAVE, "Save");

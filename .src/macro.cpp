@@ -4,6 +4,7 @@
 #include <Geode/modify/PlayLayer.hpp>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -316,6 +317,74 @@ namespace macro {
 		std::string name = writeFile();
 		if (name.empty()) return "Could not save the macro";
 		return fmt::format("Saved: {}.vrtx", name);
+	}
+
+	bool hasInputs() {
+		return !s_inputs.empty();
+	}
+
+	std::string exportName() {
+		return safeName(s_levelName) + ".gdr";
+	}
+
+	std::string exportGdr(std::string const& path) {
+		if (s_inputs.empty()) return "Nothing to export";
+
+		// GDR is a MessagePack map
+		Bytes out;
+		auto big = [&out](uint64_t value, int bytes) {
+			for (int i = bytes - 1; i >= 0; i--) out.push_back(static_cast<uint8_t>(value >> (i * 8)));
+		};
+		auto map = [&](size_t n) { out.push_back(static_cast<uint8_t>(0x80 | n)); };
+		auto text = [&](std::string const& value) {
+			size_t n = std::min<size_t>(value.size(), 0xFFFF);
+			out.push_back(0xda);
+			big(n, 2);
+			out.insert(out.end(), value.begin(), value.begin() + n);
+		};
+		auto number = [&](uint32_t value) {
+			out.push_back(0xce);
+			big(value, 4);
+		};
+		auto real = [&](double value) {
+			out.push_back(0xcb);
+			big(std::bit_cast<uint64_t>(value), 8);
+		};
+		auto flag = [&](bool value) { out.push_back(value ? 0xc3 : 0xc2); };
+
+		map(11);
+		text("author"); text("Vortex");
+		text("bot"); map(2);
+		text("name"); text("Vortex");
+		text("version"); text("1.0.0");
+		text("coins"); number(0);
+		text("description"); text("");
+		text("duration"); real(static_cast<double>(s_inputs.back().frame) / TPS);
+		text("framerate"); real(TPS);
+		text("gameVersion"); real(2.2091);
+		text("inputs");
+		out.push_back(0xdd);
+		big(s_inputs.size(), 4);
+		for (auto const& in : s_inputs) {
+			map(4);
+			text("2p"); flag(!in.player1);
+			text("btn"); number(static_cast<uint32_t>(in.button));
+			text("down"); flag(in.down);
+			// GDR counts steps from 1
+			text("frame"); number(static_cast<uint32_t>(std::max(in.frame, 0)) + 1);
+		}
+		text("ldm"); flag(false);
+		text("level"); map(2);
+		text("id"); number(static_cast<uint32_t>(std::max(s_levelID, 0)));
+		text("name"); text(s_levelName);
+		text("seed"); number(0);
+
+		auto target = std::filesystem::path(std::u8string(path.begin(), path.end()));
+		std::ofstream file(target, std::ios::binary);
+		file.write(reinterpret_cast<char const*>(out.data()), static_cast<std::streamsize>(out.size()));
+		file.close();
+		if (!file) return "Could not save the file";
+		return fmt::format("Exported {} inputs to GDR", s_inputs.size());
 	}
 
 	std::string importGdr(std::string const& path) {

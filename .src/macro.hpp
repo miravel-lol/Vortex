@@ -25,6 +25,14 @@ namespace macro {
 	// "path" is UTF-8; returns a message to show to the player
 	std::string importGdr(std::string const& path);
 
+	// there is something to save or export
+	bool hasInputs();
+	// writes the current macro as a GDR file (.gdr) to "path" (UTF-8);
+	// returns a message to show to the player
+	std::string exportGdr(std::string const& path);
+	// a file name for the export, without a folder
+	std::string exportName();
+
 	// both work on a saved file and return a message to show to the player;
 	// rename keeps only Latin letters, digits, spaces, "-" and "_"
 	std::string rename(std::string const& from, std::string const& to);
