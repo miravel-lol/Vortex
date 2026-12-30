@@ -113,7 +113,7 @@ class $modify(VortexSpeed, CCScheduler) {
 // ---------------------------------------------------------------
 
 static const float PI_F = 3.14159265f;
-static const char* VORTEX_VERSION = "v0.20.0";
+static const char* VORTEX_VERSION = "v0.21.0";
 
 static const int PALETTE_COUNT = 10;
 static const ccColor3B PALETTE[PALETTE_COUNT] = {
@@ -176,15 +176,15 @@ static ccColor4F whiteA(float a) {
 static const int TAB_COUNT = 7;
 enum Page {
 	PAGE_FAVORITES, PAGE_CHEATS, PAGE_VISUAL, PAGE_PRACTICE, PAGE_INTERFACE, PAGE_MACRO, PAGE_SETTINGS,
-	PAGE_SPEED, PAGE_CPS, PAGE_RENAME, PAGE_THEMES, PAGE_CLICKS, PAGE_PRACTICE2, PAGE_STATS, PAGE_COUNT
+	PAGE_SPEED, PAGE_CPS, PAGE_RENAME, PAGE_THEMES, PAGE_CLICKS, PAGE_PRACTICE2, PAGE_STATS, PAGE_SEARCH, PAGE_COUNT
 };
 
 static const char* PAGE_TITLES[PAGE_COUNT] = {
-	"Favorites", "Cheats", "Visual", "Practice", "Interface", "Macro", "Settings", "Speed", "Autoclick", "Rename", "Themes", "Clickbot", "Practice", "Level stats"
+	"Favorites", "Cheats", "Visual", "Practice", "Interface", "Macro", "Settings", "Speed", "Autoclick", "Rename", "Themes", "Clickbot", "Practice", "Level stats", "Search"
 };
 static const char* PAGE_HINTS[PAGE_COUNT] = {
 	"Your pinned tiles", "Game advantages", "Icon, level and effects", "Training tools", "Labels and buttons",
-	"Record and replay", "Look of the menu", "From 0.01x to 10x", "Clicks per second", "Latin letters and digits", "Flip through and apply", "Keyboard sounds for clicks", "New training tools", "Last played level"
+	"Record and replay", "Look of the menu", "From 0.01x to 10x", "Clicks per second", "Latin letters and digits", "Flip through and apply", "Keyboard sounds for clicks", "New training tools", "Last played level", "Type a name or a word"
 };
 
 // every tile of the menu
@@ -195,7 +195,7 @@ enum Tile {
 	TILE_ATTEMPTS, TILE_MARKERS, TILE_TESTMODE, TILE_FPS, TILE_EXIT, TILE_PERCENT, TILE_CPSCOUNT,
 	TILE_RECORD, TILE_PLAY, TILE_SAVE, TILE_GDR, TILE_LOAD,
 	TILE_ANIMATION, TILE_THEME, TILE_CLICKBOT,
-	TILE_TRAIL, TILE_SMARTSTART, TILE_GHOST, TILE_AUTOCP, TILE_STATS, TILE_CLICKSHOW, TILE_TPS,
+	TILE_TRAIL, TILE_SMARTSTART, TILE_GHOST, TILE_AUTOCP, TILE_STATS, TILE_CLICKSHOW, TILE_TPS, TILE_INDICATOR,
 	TILE_COUNT
 };
 
@@ -257,6 +257,10 @@ protected:
 public:
 	static SpringButton* pressed() {
 		return s_pressed;
+	}
+
+	float held() const {
+		return m_held;
 	}
 
 	void selected() override {
@@ -550,6 +554,63 @@ public:
 	}
 };
 
+// what a tile does, shown while it is held
+static char const* tileHelp(int tile) {
+	switch (tile) {
+		case TILE_NOCLIP: return "Walk through spikes and blocks\nwithout dying.";
+		case TILE_SPEED: return "Make the whole game slower or faster.\nThe ... button sets the number.";
+		case TILE_AUTOCLICK: return "Clicks for you.\nThe ... button sets clicks per second.";
+		case TILE_ACCURACY: return "With noclip: shows how much of the\nrun you would have survived.";
+		case TILE_MUSIC: return "The song follows the speedhack.";
+		case TILE_CLICKBOT: return "Plays keyboard sounds when you click.";
+		case TILE_TPS: return "More physics steps per second.\nExperimental.";
+		case TILE_INDICATOR: return "A dot in the level. Red: cheats were\nused and the win will not be saved.";
+		case TILE_LAYOUT: return "Shows only the gameplay objects,\nwithout decoration.";
+		case TILE_RAINBOW: return "Your icon changes colors.";
+		case TILE_WAVE: return "Changes how the wave trail looks.";
+		case TILE_DEATH: return "No explosion when you die.";
+		case TILE_PARTICLES: return "Hides particles.";
+		case TILE_EFFECTS: return "Hides level effects.";
+		case TILE_SHAKE: return "The camera does not shake.";
+		case TILE_PULSE: return "Objects and colors do not pulse.";
+		case TILE_STEPPER: return "Freeze the level and move\nframe by frame.";
+		case TILE_HITBOXES: return "Outlines of what can hit you.";
+		case TILE_TRAJECTORY: return "Shows where you fly\nif you click or do not.";
+		case TILE_LINE: return "How far the trajectory looks ahead.";
+		case TILE_RESPAWN: return "Starts again right after death.";
+		case TILE_STARTPOS: return "Switch between StartPos objects\nof the level.";
+		case TILE_TRAIL: return "Draws your path and the spot\nwhere you hit something.";
+		case TILE_GHOST: return "A shadow of your best attempt\nplays next to you.";
+		case TILE_SMARTSTART: return "After death, offers to practice\nfrom just before that place.";
+		case TILE_AUTOCP: return "Places checkpoints for you\nin practice mode.";
+		case TILE_STATS: return "Deaths, time and the places\nwhere you die most.";
+		case TILE_ATTEMPTS: return "Hides the attempt counter.";
+		case TILE_TESTMODE: return "Hides the Testmode label.";
+		case TILE_MARKERS: return "No death markers in practice.";
+		case TILE_FPS: return "Frames per second on screen.";
+		case TILE_EXIT: return "Asks before you leave a level.";
+		case TILE_PERCENT: return "Percent with decimals.";
+		case TILE_CPSCOUNT: return "Your clicks per second on screen.";
+		case TILE_CLICKSHOW: return "Shows the buttons you press.";
+		case TILE_RECORD: return "Records your clicks as a macro.";
+		case TILE_PLAY: return "Plays the macro back.";
+		case TILE_SAVE: return "Saves the macro as .vrtx.";
+		case TILE_GDR: return "Loads a macro made by another bot.";
+		case TILE_LOAD: return "Loads the chosen macro.";
+		case TILE_ANIMATION: return "Moving background of the menu.";
+		case TILE_THEME: return "Choose how the menu looks.";
+		default: return "";
+	}
+}
+
+static std::string lowercase(std::string text) {
+	for (auto& c : text) {
+		if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+		if (c == '\n') c = ' ';
+	}
+	return text;
+}
+
 class CheatMenuPopup : public Popup {
 protected:
 	static constexpr float W = 420.f;
@@ -608,6 +669,15 @@ protected:
 	CCLabelBMFont* m_statsName = nullptr;
 	CCLabelBMFont* m_statsNumbers[2] = {};
 	CCDrawNode* m_statsChart = nullptr;
+	// card shown while a tile is held
+	CCNode* m_help = nullptr;
+	CCLabelBMFont* m_helpTitle = nullptr;
+	CCLabelBMFont* m_helpText = nullptr;
+	CCObject* m_skipTap = nullptr;  // the held tile must not switch on release
+	// search
+	TextInput* m_searchInput = nullptr;
+	CCLabelBMFont* m_searchEmpty = nullptr;
+	std::vector<std::pair<int, TileView>> m_searchTiles;
 	CCDrawNode* m_markers[2] = {};
 	TextInput* m_speedInput = nullptr;
 	TextInput* m_nameInput = nullptr;
@@ -644,6 +714,8 @@ protected:
 		this->buildPractice2Page();
 		this->buildStatsPage();
 		this->buildFavoritesPage();
+		this->buildSearchPage();
+		this->buildHelp();
 
 		this->applyColors();
 		this->refreshTiles();
@@ -703,6 +775,122 @@ protected:
 		m_background->tick(realDt(dt));
 		if (m_page == PAGE_THEMES) m_preview->tick(realDt(dt));
 		if (m_page == PAGE_MACRO) this->refreshStatus();
+		this->updateHelp();
+	}
+
+	// ----- hold a tile to read about it -----
+
+	void buildHelp() {
+		m_help = CCNode::create();
+		auto card = makeRoundedNode(WIDTH, 68.f, 12.f, ccc4f(0.f, 0.f, 0.f, 0.92f), 0.7f, whiteA(0.5f));
+		card->setPosition(ccp(0.f, -34.f));
+		m_help->addChild(card);
+
+		m_helpTitle = uiLabel("", 0.75f);
+		m_helpTitle->setPosition(ccp(WIDTH / 2.f, 20.f));
+		m_help->addChild(m_helpTitle, 1);
+
+		m_helpText = uiLabel("", 0.55f);
+		m_helpText->setAlignment(kCCTextAlignmentCenter);
+		m_helpText->setPosition(ccp(WIDTH / 2.f, -9.f));
+		m_help->addChild(m_helpText, 1);
+
+		m_help->setVisible(false);
+		m_mainLayer->addChild(m_help, 30);
+	}
+
+	int tileOfButton(CCNode* button) {
+		for (int i = 0; i < TILE_COUNT; i++) {
+			if (m_tiles[i].button == button) return i;
+		}
+		for (auto& [tile, view] : m_favoriteTiles) {
+			if (view.button == button) return tile;
+		}
+		for (auto& [tile, view] : m_searchTiles) {
+			if (view.button == button) return tile;
+		}
+		return -1;
+	}
+
+	void updateHelp() {
+		auto button = SpringButton::pressed();
+		if (!button) {
+			m_help->setVisible(false);
+			m_skipTap = nullptr;
+			return;
+		}
+		if (m_help->isVisible() || button->held() < 0.5f) return;
+		int tile = this->tileOfButton(button);
+		if (tile < 0) return;
+
+		m_skipTap = button;
+		m_helpTitle->setString(m_titles[tile].c_str());
+		m_helpText->setString(tileHelp(tile));
+		m_helpText->limitLabelWidth(WIDTH - 20.f, 0.55f, 0.2f);
+		// on the other half of the menu than the finger
+		float y = button->getPositionY() > H / 2.f - 20.f ? 52.f : 180.f;
+		m_help->setPosition(ccp(LEFT, y));
+		m_help->setVisible(true);
+	}
+
+	// ----- search -----
+
+	void buildSearchPage() {
+		float middle = LEFT + WIDTH / 2.f;
+
+		m_searchInput = TextInput::create(300.f, "Search", "ui.fnt"_spr);
+		m_searchInput->setFilter("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ");
+		m_searchInput->setMaxCharCount(20);
+		m_searchInput->setScale(0.9f);
+		m_searchInput->setPosition(ccp(middle, rowY(0)));
+		m_searchInput->setCallback([this](std::string const&) {
+			this->rebuildSearch();
+		});
+		m_pages[PAGE_SEARCH]->addChild(m_searchInput, 3);
+
+		m_searchEmpty = uiLabel("Nothing found", 0.7f);
+		m_searchEmpty->setPosition(ccp(middle, rowY(2)));
+		m_searchEmpty->setVisible(false);
+		m_pages[PAGE_SEARCH]->addChild(m_searchEmpty, 1);
+
+		this->addButton(
+			m_menus[PAGE_CHEATS], this->roundButton("Search", 52.f, 26.f, 0.62f), ccp(W - 68.f, H - 23.f),
+			menu_selector(CheatMenuPopup::onMore), PAGE_SEARCH
+		);
+	}
+
+	void rebuildSearch() {
+		for (auto& [tile, view] : m_searchTiles) {
+			if (view.button) view.button->removeFromParent();
+			if (view.more) view.more->removeFromParent();
+		}
+		m_searchTiles.clear();
+
+		std::string query = lowercase(m_searchInput->getString());
+		if (query.empty()) {
+			m_searchEmpty->setVisible(false);
+			return;
+		}
+
+		// names first, then descriptions
+		std::vector<int> found;
+		for (int pass = 0; pass < 2; pass++) {
+			for (int i = 0; i < TILE_COUNT && found.size() < 6; i++) {
+				if (!m_pinnable[i] || std::find(found.begin(), found.end(), i) != found.end()) continue;
+				std::string text = lowercase(pass ? tileHelp(i) : m_titles[i]);
+				if (text.find(query) != std::string::npos) found.push_back(i);
+			}
+		}
+
+		for (int i = 0; i < static_cast<int>(found.size()); i++) {
+			int tile = found[i];
+			auto view = this->makeTile(
+				PAGE_SEARCH, 1 + i / 2, i % 2, tile, m_titles[tile].c_str(), m_moreOf[tile], TILE_W
+			);
+			m_searchTiles.push_back({tile, view});
+		}
+		m_searchEmpty->setVisible(found.empty());
+		this->refreshTiles();
 	}
 
 	// only touches the label when the text really changed
@@ -773,6 +961,12 @@ protected:
 		);
 	}
 
+public:
+	void closeMenu() {
+		this->onClose(nullptr);
+	}
+
+protected:
 	void onCloseBtn(CCObject* sender) {
 		this->onClose(sender);
 	}
@@ -815,6 +1009,7 @@ protected:
 	}
 
 	void showPage(int page, bool animate) {
+		if (m_searchInput && page != PAGE_SEARCH) m_searchInput->unfocus();
 		// leaving the picker without Apply brings the saved theme back
 		if (m_page == PAGE_THEMES && page != PAGE_THEMES && m_shownTheme != themes::current()) {
 			m_shownTheme = themes::current();
@@ -972,6 +1167,7 @@ protected:
 			case TILE_AUTOCP: return features::autoCheckpointDelay() > 0.f;
 			case TILE_CLICKSHOW: return opt("clicks-show");
 			case TILE_TPS: return features::tps() > 240;
+			case TILE_INDICATOR: return !opt("indicator-off");
 			default: return false;
 		}
 	}
@@ -1020,6 +1216,7 @@ protected:
 			case TILE_AUTOCP:
 				return on ? fmt::format("Every {:g} s", features::autoCheckpointDelay()) : std::string("Off");
 			case TILE_STATS: return "Deaths and time";
+			case TILE_INDICATOR: return on ? "Dot in the level" : "Hidden";
 			case TILE_CLICKSHOW: return "Buttons on screen";
 			case TILE_TPS:
 				return on ? fmt::format("{} TPS", features::tps()) : std::string("Off, experimental");
@@ -1031,6 +1228,7 @@ protected:
 	void refreshTiles() {
 		for (int i = 0; i < TILE_COUNT; i++) this->refreshTile(i, m_tiles[i]);
 		for (auto& [tile, view] : m_favoriteTiles) this->refreshTile(tile, view);
+		for (auto& [tile, view] : m_searchTiles) this->refreshTile(tile, view);
 	}
 
 	void refreshTile(int tile, TileView& view) {
@@ -1289,6 +1487,11 @@ protected:
 	}
 
 	void onTile(CCObject* sender) {
+		// the finger was held to read about the tile
+		if (sender == m_skipTap) {
+			m_skipTap = nullptr;
+			return;
+		}
 		int tile = static_cast<CCNode*>(sender)->getTag();
 		if (m_editing && m_pinnable[tile]) {
 			this->toggleFavorite(tile);
@@ -1370,6 +1573,7 @@ protected:
 			case TILE_STATS: this->showPage(PAGE_STATS, true); break;
 			case TILE_CLICKSHOW: this->flipOpt("clicks-show"); break;
 			case TILE_TPS: features::cycleTps(); break;
+			case TILE_INDICATOR: this->flipOpt("indicator-off"); break;
 			default: break;
 		}
 		this->refreshTiles();
@@ -1394,6 +1598,7 @@ protected:
 		this->addTile(PAGE_CHEATS, 2, 0, TILE_MUSIC, "Music speed");
 		this->addTile(PAGE_CHEATS, 2, 1, TILE_CLICKBOT, "Clickbot", PAGE_CLICKS);
 		this->addTile(PAGE_CHEATS, 3, 0, TILE_TPS, "TPS bypass");
+		this->addTile(PAGE_CHEATS, 3, 1, TILE_INDICATOR, "Cheat indicator");
 	}
 
 	void buildVisualPage() {
@@ -2078,6 +2283,25 @@ public:
 	}
 };
 
+// The key from the mod settings opens and closes the menu.
+static void toggleMenu() {
+	auto scene = CCDirector::get()->getRunningScene();
+	if (!scene || typeinfo_cast<CCTransitionScene*>(scene)) return;
+	if (auto open = scene->getChildByID("vortex-popup"_spr)) {
+		static_cast<CheatMenuPopup*>(open)->closeMenu();
+		return;
+	}
+	auto level = PlayLayer::get();
+	if (level && !level->m_isPaused && !level->m_hasCompletedLevel) level->pauseGame(false);
+	CheatMenuPopup::create()->show();
+}
+
+$execute {
+	listenForKeybindSettingPresses("open-menu", [](Keybind const&, bool down, bool repeat, double) {
+		if (down && !repeat) toggleMenu();
+	});
+}
+
 // Overlays on every scene: FPS counter everywhere, bubble everywhere except inside a level.
 class $modify(VortexDirector, CCDirector) {
 	void willSwitchToScene(CCScene* newScene) {
@@ -2126,6 +2350,9 @@ class $modify(CheatPlayLayer, PlayLayer) {
 		int badFrames = 0;
 		int deaths = 0;
 		CCLabelBMFont* accuracy = nullptr;
+		bool cheated = false;  // a cheat was on at any moment of this attempt
+		CCDrawNode* indicator = nullptr;
+		int indicatorColor = -1;
 	};
 
 	void destroyPlayer(PlayerObject* player, GameObject* object) {
@@ -2168,7 +2395,7 @@ class $modify(CheatPlayLayer, PlayLayer) {
 	void levelComplete() {
 		macro::onLevelComplete();
 		bool safe = Mod::get()->getSettingValue<bool>("safe-mode");
-		if (safe && anyCheatActive()) {
+		if (safe && (anyCheatActive() || m_fields->cheated)) {
 			Notification::create(
 				"Cheats active: completion not saved",
 				NotificationIcon::Warning
@@ -2201,8 +2428,30 @@ class $modify(CheatPlayLayer, PlayLayer) {
 		return PlayLayer::shouldDrawDebugHitboxes();
 	}
 
+	void updateIndicator() {
+		if (!m_isPaused && anyCheatActive()) m_fields->cheated = true;
+		if (!m_uiLayer) return;
+
+		auto& dot = m_fields->indicator;
+		if (!dot) {
+			dot = CCDrawNode::create();
+			auto winSize = CCDirector::get()->getWinSize();
+			dot->setPosition(ccp(9.f, winSize.height - 9.f));
+			m_uiLayer->addChild(dot, 100);
+		}
+		dot->setVisible(!opt("indicator-off"));
+
+		int red = m_fields->cheated ? 1 : 0;
+		if (red == m_fields->indicatorColor) return;
+		m_fields->indicatorColor = red;
+		dot->clear();
+		dot->drawDot(ccp(0.f, 0.f), 5.f, ccc4f(0.f, 0.f, 0.f, 0.6f));
+		dot->drawDot(ccp(0.f, 0.f), 3.5f, red ? ccc4f(1.f, 0.25f, 0.25f, 1.f) : ccc4f(0.3f, 0.95f, 0.4f, 1.f));
+	}
+
 	void postUpdate(float dt) {
 		PlayLayer::postUpdate(dt);
+		this->updateIndicator();
 
 		// hitboxes
 		if (opt("hitboxes")) {
@@ -2284,6 +2533,10 @@ class $modify(CheatPlayLayer, PlayLayer) {
 		m_fields->frames = 0;
 		m_fields->badFrames = 0;
 		m_fields->deaths = 0;
+		// a platformer checkpoint continues the same run
+		if (!m_isPlatformer || !m_checkpointArray || m_checkpointArray->count() == 0) {
+			m_fields->cheated = false;
+		}
 		PlayLayer::resetLevel();
 	}
 
