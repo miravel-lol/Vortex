@@ -39,6 +39,8 @@ jobs:
     name: Package builds
     runs-on: ubuntu-latest
     needs: ['build']
+    permissions:
+      contents: write
 
     steps:
       - uses: geode-sdk/build-geode-mod/combine@main
@@ -48,3 +50,20 @@ jobs:
         with:
           name: Build Output
           path: ${{ steps.build.outputs.build-output }}
+
+      # the newest build is always at releases/download/nightly/miravel.vortex.geode
+      - name: Publish the latest build
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OUTPUT: ${{ steps.build.outputs.build-output }}
+        run: |
+          file=$(find "$OUTPUT" -name '*.geode' | head -n 1)
+          test -n "$file"
+          notes="Test build of commit ${GITHUB_SHA::7}."
+          if gh release view nightly -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release edit nightly -R "$GITHUB_REPOSITORY" --notes "$notes"
+          else
+            gh release create nightly -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Latest build" --notes "$notes"
+          fi
+          gh release upload nightly "$file" -R "$GITHUB_REPOSITORY" --clobber
