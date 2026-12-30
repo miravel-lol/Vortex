@@ -76,7 +76,70 @@ namespace {
 		}
 	};
 
+	// While a video is made, the game lays everything out for a 16:9 screen, like a
+	// computer monitor. The phone shows it stretched until the old shape is back.
+	struct MonitorShape {
+		bool active = false;
+		CCSize design;
+		CCSize winSize;
+		CCRect viewport;
+		float scaleX = 1.f;
+		float scaleY = 1.f;
+
+		void apply() {
+			auto view = CCEGLView::get();
+			auto director = CCDirector::get();
+			design = view->m_obDesignResolutionSize;
+			winSize = director->m_obWinSizeInPoints;
+			viewport = view->m_obViewPortRect;
+			scaleX = view->m_fScaleX;
+			scaleY = view->m_fScaleY;
+			active = true;
+
+			auto screen = view->m_obScreenSize;
+			CCSize shape(std::round(design.height * 16.f / 9.f), design.height);
+			view->m_obDesignResolutionSize = shape;
+			director->m_obWinSizeInPoints = shape;
+			view->m_obViewPortRect = CCRect(0.f, 0.f, screen.width, screen.height);
+			view->m_fScaleX = screen.width / shape.width;
+			view->m_fScaleY = screen.height / shape.height;
+			director->setProjection(director->getProjection());
+		}
+
+		// clipping inside the off-screen picture must use the picture's own pixels
+		void intoPicture(bool inside) {
+			auto view = CCEGLView::get();
+			auto shape = view->m_obDesignResolutionSize;
+			auto screen = view->m_obScreenSize;
+			float factor = CCDirector::get()->getContentScaleFactor();
+			view->m_fScaleX = inside ? factor : screen.width / shape.width;
+			view->m_fScaleY = inside ? factor : screen.height / shape.height;
+			view->m_obViewPortRect = inside
+				? CCRect(0.f, 0.f, shape.width * factor, shape.height * factor)
+				: CCRect(0.f, 0.f, screen.width, screen.height);
+		}
+
+		void restore() {
+			if (!active) return;
+			active = false;
+			auto view = CCEGLView::get();
+			auto director = CCDirector::get();
+			view->m_obDesignResolutionSize = design;
+			director->m_obWinSizeInPoints = winSize;
+			view->m_obViewPortRect = viewport;
+			view->m_fScaleX = scaleX;
+			view->m_fScaleY = scaleY;
+			director->setProjection(director->getProjection());
+		}
+	};
+
+	// shader effects draw through a picture of the screen's size
+	void remakeShaders(PlayLayer* level) {
+		if (level && level->m_shaderLayer) level->m_shaderLayer->setupShader(true);
+	}
+
 	struct Session {
+		MonitorShape screen;
 		Stream video;
 		Stream audio;
 		AMediaMuxer* muxer = nullptr;
@@ -101,6 +164,7 @@ namespace {
 		Ref<CCLabelBMFont> label;
 
 		~Session() {
+			screen.restore();
 			video.close();
 			audio.close();
 			if (muxer) AMediaMuxer_delete(muxer);
@@ -330,11 +394,26 @@ namespace {
 		int h = static_cast<int>(size.height);
 		s.pixels.resize(static_cast<size_t>(w) * h * 4);
 
+		// the buttons and the progress bar stay out of the video
+		CCNode* hidden[] = {level->m_uiLayer, level->m_progressBar, level->m_percentageLabel};
+		bool shown[3] = {};
+		for (int i = 0; i < 3; i++) {
+			if (!hidden[i]) continue;
+			shown[i] = hidden[i]->isVisible();
+			hidden[i]->setVisible(false);
+		}
+
+		s.screen.intoPicture(true);
 		s.texture->beginWithClear(0.f, 0.f, 0.f, 1.f);
 		level->visit();
 		glPixelStorei(GL_PACK_ALIGNMENT, 1);
 		glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, s.pixels.data());
 		s.texture->end();
+		s.screen.intoPicture(false);
+
+		for (int i = 0; i < 3; i++) {
+			if (hidden[i]) hidden[i]->setVisible(shown[i]);
+		}
 
 		convert(s, w, h);
 		return feed(s, s.video, s.nv12.data(), s.nv12.size(), s.frames * 1000000 / s.fps, false);
@@ -390,11 +469,17 @@ namespace {
 		if (s->file >= 0) s->muxer = AMediaMuxer_new(s->file, AMEDIAMUXER_OUTPUT_FORMAT_MPEG_4);
 		if (!s->muxer) return "Could not create the video file";
 
+		s->screen.apply();
+		remakeShaders(level);
 		auto size = CCDirector::get()->getWinSize();
 		s->texture = CCRenderTexture::create(
 			static_cast<int>(size.width), static_cast<int>(size.height), kCCTexture2DPixelFormat_RGBA8888, GL_DEPTH24_STENCIL8_OES
 		);
-		if (!s->texture) return "Could not create the picture buffer";
+		if (!s->texture) {
+			s.reset();
+			remakeShaders(level);
+			return "Could not create the picture buffer";
+		}
 
 		// the label is on the scene, so it is not part of the video
 		auto label = CCLabelBMFont::create("Rendering...", "bigFont.fnt");
@@ -405,6 +490,8 @@ namespace {
 
 		if (!macro::setPlaying(true)) {
 			label->removeFromParent();
+			s.reset();
+			remakeShaders(level);
 			return "Record or load a macro first";
 		}
 		if (!warning.empty()) Notification::create(warning, NotificationIcon::Warning)->show();
@@ -436,6 +523,8 @@ namespace {
 		bool ok = s->started && s->frames > 0 && AMediaMuxer_stop(s->muxer) == AMEDIA_OK;
 		std::string path = s->path;
 		s.reset();
+		// the old screen shape is back now
+		remakeShaders(PlayLayer::get());
 
 		if (ok) {
 			Mod::get()->setSavedValue<std::string>("last-video", path);
@@ -577,6 +666,12 @@ namespace renderer {
 
 #ifdef GEODE_IS_ANDROID
 class $modify(RendererPlayLayer, PlayLayer) {
+	// the pause screen must be built for the phone's own shape
+	void pauseGame(bool unfocused) {
+		finish();
+		PlayLayer::pauseGame(unfocused);
+	}
+
 	void onQuit() {
 		s_pending = false;
 		finish();
