@@ -2,7 +2,9 @@
 
 A mod menu for Geometry Dash with cheats, practice tools, macros and 25 animated themes. For **Android** and **Windows**.
 
-Open the menu with the **round Vortex button** (drag it anywhere you like). Inside a level, use the button in the **pause menu**.
+Open the menu with the **round Vortex button** (drag it anywhere you like). Inside a level, use the button in the **pause menu**. With a keyboard, press **Tab** (the key can be changed in the mod settings).
+
+**Hold a tile** to read what it does, or use **Search** on the Cheats tab.
 
 ## Cheats
 
@@ -11,6 +13,7 @@ Open the menu with the **round Vortex button** (drag it anywhere you like). Insi
 - **Autoclick** with adjustable CPS
 - **Clickbot** with 13 mechanical keyboard sounds
 - **TPS bypass** (experimental)
+- **Cheat indicator**: green while the attempt is clean, red after a cheat was used
 
 ## Practice
 

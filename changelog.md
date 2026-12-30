@@ -35,6 +35,10 @@ The first full release of Vortex.
 
 ## Menu
 
+- Open with Tab or your own key
+- Hold a tile to read what it does
+- Search through all functions
+- Cheat indicator in the level
 - 25 animated themes
 - Favorites tab
 - Safe mode: completions are not saved while cheating
