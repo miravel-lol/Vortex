@@ -13,6 +13,7 @@
 
 #include "clickbot.hpp"
 #include "features.hpp"
+#include "renderer.hpp"
 #include "layout.hpp"
 #include "macro.hpp"
 #include "stepper.hpp"
@@ -101,6 +102,15 @@ static void setOpt(const char* name, bool value) {
 // screen keep normal speed, so the menu stays usable even at 0.01x.
 class $modify(VortexSpeed, CCScheduler) {
 	void update(float dt) {
+		// a render gives every frame exactly the same length
+		float step = renderer::beforeFrame();
+		if (step > 0.f) {
+			s_appliedSpeed = 1.f;
+			CCScheduler::update(step);
+			renderer::afterFrame();
+			return;
+		}
+
 		auto play = PlayLayer::get();
 		bool inGame = play && !play->m_isPaused && !play->m_hasCompletedLevel;
 		s_appliedSpeed = inGame ? getSpeed() : 1.f;
@@ -113,7 +123,7 @@ class $modify(VortexSpeed, CCScheduler) {
 // ---------------------------------------------------------------
 
 static const float PI_F = 3.14159265f;
-static const char* VORTEX_VERSION = "v0.21.0";
+static const char* VORTEX_VERSION = "v0.22.0";
 
 static const int PALETTE_COUNT = 10;
 static const ccColor3B PALETTE[PALETTE_COUNT] = {
@@ -176,15 +186,15 @@ static ccColor4F whiteA(float a) {
 static const int TAB_COUNT = 7;
 enum Page {
 	PAGE_FAVORITES, PAGE_CHEATS, PAGE_VISUAL, PAGE_PRACTICE, PAGE_INTERFACE, PAGE_MACRO, PAGE_SETTINGS,
-	PAGE_SPEED, PAGE_CPS, PAGE_RENAME, PAGE_THEMES, PAGE_CLICKS, PAGE_PRACTICE2, PAGE_STATS, PAGE_SEARCH, PAGE_COUNT
+	PAGE_SPEED, PAGE_CPS, PAGE_RENAME, PAGE_THEMES, PAGE_CLICKS, PAGE_PRACTICE2, PAGE_STATS, PAGE_SEARCH, PAGE_EXPORT, PAGE_COUNT
 };
 
 static const char* PAGE_TITLES[PAGE_COUNT] = {
-	"Favorites", "Cheats", "Visual", "Practice", "Interface", "Macro", "Settings", "Speed", "Autoclick", "Rename", "Themes", "Clickbot", "Practice", "Level stats", "Search"
+	"Favorites", "Cheats", "Visual", "Practice", "Interface", "Macro", "Settings", "Speed", "Autoclick", "Rename", "Themes", "Clickbot", "Practice", "Level stats", "Search", "Export"
 };
 static const char* PAGE_HINTS[PAGE_COUNT] = {
 	"Your pinned tiles", "Game advantages", "Icon, level and effects", "Training tools", "Labels and buttons",
-	"Record and replay", "Look of the menu", "From 0.01x to 10x", "Clicks per second", "Latin letters and digits", "Flip through and apply", "Keyboard sounds for clicks", "New training tools", "Last played level", "Type a name or a word"
+	"Record and replay", "Look of the menu", "From 0.01x to 10x", "Clicks per second", "Latin letters and digits", "Flip through and apply", "Keyboard sounds for clicks", "New training tools", "Last played level", "Type a name or a word", "Video of a macro and GDR"
 };
 
 // every tile of the menu
@@ -196,6 +206,7 @@ enum Tile {
 	TILE_RECORD, TILE_PLAY, TILE_SAVE, TILE_GDR, TILE_LOAD,
 	TILE_ANIMATION, TILE_THEME, TILE_CLICKBOT,
 	TILE_TRAIL, TILE_SMARTSTART, TILE_GHOST, TILE_AUTOCP, TILE_STATS, TILE_CLICKSHOW, TILE_TPS, TILE_INDICATOR,
+	TILE_VIDEOSIZE, TILE_VIDEOFPS, TILE_VIDEOSOUND, TILE_RENDER, TILE_SAVEVIDEO, TILE_EXPORTGDR,
 	TILE_COUNT
 };
 
@@ -599,6 +610,12 @@ static char const* tileHelp(int tile) {
 		case TILE_LOAD: return "Loads the chosen macro.";
 		case TILE_ANIMATION: return "Moving background of the menu.";
 		case TILE_THEME: return "Choose how the menu looks.";
+		case TILE_VIDEOSIZE: return "Size of the video.\nBigger renders slower.";
+		case TILE_VIDEOFPS: return "Frames per second of the video.";
+		case TILE_VIDEOSOUND: return "Adds the song of the level.";
+		case TILE_RENDER: return "Pause in a level, then press.\nThe macro plays from the start.";
+		case TILE_SAVEVIDEO: return "Copies the last video to your files.";
+		case TILE_EXPORTGDR: return "Saves the macro for other bots.";
 		default: return "";
 	}
 }
@@ -715,6 +732,7 @@ protected:
 		this->buildStatsPage();
 		this->buildFavoritesPage();
 		this->buildSearchPage();
+		this->buildExportPage();
 		this->buildHelp();
 
 		this->applyColors();
@@ -1031,7 +1049,7 @@ protected:
 
 		// a "..." page belongs to the Cheats tab
 		int tab = page < TAB_COUNT ? page
-			: page == PAGE_RENAME ? PAGE_MACRO
+			: page == PAGE_RENAME || page == PAGE_EXPORT ? PAGE_MACRO
 			: page == PAGE_THEMES ? PAGE_SETTINGS
 			: page == PAGE_PRACTICE2 || page == PAGE_STATS ? PAGE_PRACTICE
 			: PAGE_CHEATS;
@@ -1071,7 +1089,7 @@ protected:
 	void addTile(int page, int row, int col, int tile, char const* title, int more = -1, float width = TILE_W) {
 		m_titles[tile] = title;
 		m_moreOf[tile] = more;
-		m_pinnable[tile] = page != PAGE_MACRO && page != PAGE_SETTINGS;
+		m_pinnable[tile] = page != PAGE_MACRO && page != PAGE_SETTINGS && page != PAGE_EXPORT;
 		m_tiles[tile] = this->makeTile(page, row, col, tile, title, more, width);
 	}
 
@@ -1168,6 +1186,7 @@ protected:
 			case TILE_CLICKSHOW: return opt("clicks-show");
 			case TILE_TPS: return features::tps() > 240;
 			case TILE_INDICATOR: return !opt("indicator-off");
+			case TILE_VIDEOSOUND: return renderer::sound();
 			default: return false;
 		}
 	}
@@ -1217,6 +1236,12 @@ protected:
 				return on ? fmt::format("Every {:g} s", features::autoCheckpointDelay()) : std::string("Off");
 			case TILE_STATS: return "Deaths and time";
 			case TILE_INDICATOR: return on ? "Dot in the level" : "Hidden";
+			case TILE_VIDEOSIZE: return fmt::format("{}p", renderer::height());
+			case TILE_VIDEOFPS: return fmt::format("{} FPS", renderer::fps());
+			case TILE_VIDEOSOUND: return on ? "Song of the level" : "No sound";
+			case TILE_RENDER: return renderer::available() ? "Macro to .mp4" : "Android only";
+			case TILE_SAVEVIDEO: return "The last one";
+			case TILE_EXPORTGDR: return "For other bots";
 			case TILE_CLICKSHOW: return "Buttons on screen";
 			case TILE_TPS:
 				return on ? fmt::format("{} TPS", features::tps()) : std::string("Off, experimental");
@@ -1330,7 +1355,7 @@ protected:
 	// the Macro page has its export button where Done would be
 	void showDone() {
 		if (!m_done) return;
-		bool shown = m_editing && m_page != PAGE_MACRO && m_page != PAGE_RENAME;
+		bool shown = m_editing && m_page != PAGE_MACRO && m_page != PAGE_RENAME && m_page != PAGE_EXPORT;
 		m_done->setVisible(shown);
 		static_cast<CCMenuItem*>(m_done)->setEnabled(shown);
 	}
@@ -1457,6 +1482,67 @@ protected:
 
 	// ----- GDR export -----
 
+	void buildExportPage() {
+		this->addTile(PAGE_EXPORT, 0, 0, TILE_VIDEOSIZE, "Video size");
+		this->addTile(PAGE_EXPORT, 0, 1, TILE_VIDEOFPS, "Video FPS");
+		this->addTile(PAGE_EXPORT, 1, 0, TILE_VIDEOSOUND, "Video sound");
+		this->addTile(PAGE_EXPORT, 1, 1, TILE_RENDER, "Render video");
+		this->addTile(PAGE_EXPORT, 2, 0, TILE_SAVEVIDEO, "Save video");
+		this->addTile(PAGE_EXPORT, 2, 1, TILE_EXPORTGDR, "Export GDR");
+		this->addButton(
+			m_menus[PAGE_EXPORT], this->roundButton("Back", 90.f, 30.f, 0.7f), ccp(LEFT + WIDTH / 2.f, rowY(3)),
+			menu_selector(CheatMenuPopup::onMore), PAGE_MACRO
+		);
+	}
+
+	// closes the menu and the pause screen, then the renderer takes over
+	void startRender() {
+		std::string error = renderer::request();
+		if (!error.empty()) {
+			this->notify(error);
+			return;
+		}
+		auto scene = CCDirector::get()->getRunningScene();
+		auto pause = scene ? scene->getChildByType<PauseLayer>(0) : nullptr;
+		this->onClose(nullptr);
+		if (pause) pause->onResume(nullptr);
+	}
+
+	void saveVideo() {
+		std::string video = renderer::lastVideo();
+		if (video.empty()) {
+			this->notify("Render a video first");
+			return;
+		}
+		std::string name = std::filesystem::path(video).filename().string();
+		async::spawn(
+			file::pick(file::PickMode::SaveFile, file::FilePickOptions {
+				.defaultPath = asp::fs::Path(name),
+				.filters = { file::FilePickOptions::Filter {
+					.description = "Video",
+					.files = { "*.mp4" },
+				}}
+			}),
+			[video](file::PickResult result) {
+				if (result.isErr()) {
+					Notification::create("Could not open the file picker", NotificationIcon::Error)->show();
+					return;
+				}
+				auto picked = std::move(result).unwrap();
+				if (!picked) return;  // cancelled
+				std::error_code ec;
+				std::filesystem::copy_file(
+					video, std::filesystem::path(picked->string()),
+					std::filesystem::copy_options::overwrite_existing, ec
+				);
+				Notification::create(
+					ec ? "Could not save the video" : "Video saved",
+					ec ? NotificationIcon::Error : NotificationIcon::Success
+				)->show();
+			}
+		);
+	}
+
 	void onExportGdr(CCObject*) {
 		if (!macro::hasInputs()) {
 			this->notify("Record or load a macro first");
@@ -1574,6 +1660,12 @@ protected:
 			case TILE_CLICKSHOW: this->flipOpt("clicks-show"); break;
 			case TILE_TPS: features::cycleTps(); break;
 			case TILE_INDICATOR: this->flipOpt("indicator-off"); break;
+			case TILE_VIDEOSIZE: renderer::cycleHeight(); break;
+			case TILE_VIDEOFPS: renderer::cycleFps(); break;
+			case TILE_VIDEOSOUND: renderer::toggleSound(); break;
+			case TILE_RENDER: this->startRender(); return;
+			case TILE_SAVEVIDEO: this->saveVideo(); break;
+			case TILE_EXPORTGDR: this->onExportGdr(nullptr); break;
 			default: break;
 		}
 		this->refreshTiles();
@@ -1634,8 +1726,8 @@ protected:
 
 	void buildMacroPage() {
 		this->addButton(
-			m_menus[PAGE_MACRO], this->roundButton("Export GDR", 92.f, 26.f, 0.65f), ccp(W - 89.f, H - 23.f),
-			menu_selector(CheatMenuPopup::onExportGdr)
+			m_menus[PAGE_MACRO], this->roundButton("Export >", 72.f, 26.f, 0.65f), ccp(W - 80.f, H - 23.f),
+			menu_selector(CheatMenuPopup::onMore), PAGE_EXPORT
 		);
 		this->addTile(PAGE_MACRO, 0, 0, TILE_RECORD, "Record");
 		this->addTile(PAGE_MACRO, 0, 1, TILE_PLAY, "Play");
@@ -2396,6 +2488,8 @@ class $modify(CheatPlayLayer, PlayLayer) {
 		macro::onLevelComplete();
 		bool safe = Mod::get()->getSettingValue<bool>("safe-mode");
 		if (safe && (anyCheatActive() || m_fields->cheated)) {
+			// the renderer restarts the level when the video is done
+			if (renderer::holdCompletion()) return;
 			Notification::create(
 				"Cheats active: completion not saved",
 				NotificationIcon::Warning
@@ -2403,6 +2497,7 @@ class $modify(CheatPlayLayer, PlayLayer) {
 			this->resetLevel();
 			return;
 		}
+		renderer::holdCompletion();
 		PlayLayer::levelComplete();
 	}
 

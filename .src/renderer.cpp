@@ -1,0 +1,586 @@
+// Macro renderer: every game frame advances by exactly 1/fps, is drawn off screen and
+// goes to the phone's H.264 encoder. The level's song is added as an AAC track.
+
+#include <Geode/Geode.hpp>
+#include <Geode/modify/PlayLayer.hpp>
+
+#include "macro.hpp"
+#include "renderer.hpp"
+
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <deque>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <vector>
+
+#ifdef GEODE_IS_ANDROID
+#include <media/NdkMediaCodec.h>
+#include <media/NdkMediaFormat.h>
+#include <media/NdkMediaMuxer.h>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
+using namespace geode::prelude;
+
+namespace {
+	constexpr int HEIGHTS[] = {480, 720, 1080};
+	constexpr float TAIL_COMPLETE = 1.5f;  // seconds kept after the end of the level
+	constexpr float TAIL_DEATH = 0.7f;     // must end before the game restarts by itself
+
+	std::filesystem::path folder() {
+		std::filesystem::path path(Mod::get()->getSaveDir().string());
+		path /= "renders";
+		std::error_code ec;
+		std::filesystem::create_directories(path, ec);
+		return path;
+	}
+
+	bool s_pending = false;
+	bool s_completed = false;
+}
+
+#ifdef GEODE_IS_ANDROID
+
+namespace {
+	constexpr int64_t WAIT_US = 10000;
+	constexpr int WAIT_TRIES = 500;  // 5 seconds without progress is a dead encoder
+	constexpr int COLOR_NV12 = 21;   // YUV420 semi-planar
+
+	struct Packet {
+		std::vector<uint8_t> data;
+		AMediaCodecBufferInfo info;
+	};
+
+	// one encoder and the track it feeds
+	struct Stream {
+		AMediaCodec* codec = nullptr;
+		int track = -1;
+		AMediaFormat* format = nullptr;  // known after the first output
+		std::deque<Packet> waiting;      // encoded before the file was opened
+		bool ended = false;
+
+		void close() {
+			if (codec) {
+				AMediaCodec_stop(codec);
+				AMediaCodec_delete(codec);
+				codec = nullptr;
+			}
+			if (format) {
+				AMediaFormat_delete(format);
+				format = nullptr;
+			}
+		}
+	};
+
+	struct Session {
+		Stream video;
+		Stream audio;
+		AMediaMuxer* muxer = nullptr;
+		int file = -1;
+		bool started = false;
+		std::string path;
+
+		int width = 0;
+		int height = 0;
+		int fps = 60;
+		int64_t frames = 0;
+		float tail = -1.f;  // counts down once the level is over
+
+		std::vector<int16_t> song;  // stereo
+		int rate = 44100;
+		size_t songStart = 0;       // first sample pair of the video
+		int64_t samples = 0;        // sample pairs sent to the encoder
+
+		Ref<CCRenderTexture> texture;
+		std::vector<uint8_t> pixels;
+		std::vector<uint8_t> nv12;
+		Ref<CCLabelBMFont> label;
+
+		~Session() {
+			video.close();
+			audio.close();
+			if (muxer) AMediaMuxer_delete(muxer);
+			if (file >= 0) ::close(file);
+		}
+	};
+
+	std::unique_ptr<Session> s_session;
+
+	// ----- encoders and the file -----
+
+	AMediaCodec* makeEncoder(char const* mime, AMediaFormat* format) {
+		auto codec = AMediaCodec_createEncoderByType(mime);
+		bool ok = codec &&
+			AMediaCodec_configure(codec, format, nullptr, nullptr, AMEDIACODEC_CONFIGURE_FLAG_ENCODE) == AMEDIA_OK &&
+			AMediaCodec_start(codec) == AMEDIA_OK;
+		AMediaFormat_delete(format);
+		if (!ok && codec) {
+			AMediaCodec_delete(codec);
+			codec = nullptr;
+		}
+		return codec;
+	}
+
+	void write(Session& s, Stream& stream, uint8_t const* data, AMediaCodecBufferInfo const& info) {
+		if (stream.track >= 0) AMediaMuxer_writeSampleData(s.muxer, stream.track, data, &info);
+	}
+
+	// the file starts once every encoder has told its format
+	void startFile(Session& s) {
+		if (s.started || !s.video.format) return;
+		if (s.audio.codec && !s.audio.format) return;
+		s.video.track = static_cast<int>(AMediaMuxer_addTrack(s.muxer, s.video.format));
+		if (s.audio.codec) s.audio.track = static_cast<int>(AMediaMuxer_addTrack(s.muxer, s.audio.format));
+		if (AMediaMuxer_start(s.muxer) != AMEDIA_OK) return;
+		s.started = true;
+		for (auto stream : {&s.video, &s.audio}) {
+			for (auto& packet : stream->waiting) write(s, *stream, packet.data.data(), packet.info);
+			stream->waiting.clear();
+		}
+	}
+
+	// takes everything the encoder has ready; true when something came out
+	bool drain(Session& s, Stream& stream, int64_t wait) {
+		bool any = false;
+		while (stream.codec && !stream.ended) {
+			AMediaCodecBufferInfo info;
+			auto index = AMediaCodec_dequeueOutputBuffer(stream.codec, &info, wait);
+			if (index == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED) {
+				if (stream.format) AMediaFormat_delete(stream.format);
+				stream.format = AMediaCodec_getOutputFormat(stream.codec);
+				startFile(s);
+				continue;
+			}
+			if (index == AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED) continue;
+			if (index < 0) break;
+
+			size_t capacity = 0;
+			auto buffer = AMediaCodec_getOutputBuffer(stream.codec, index, &capacity);
+			// the codec settings are already part of the format
+			if (buffer && info.size > 0 && !(info.flags & AMEDIACODEC_BUFFER_FLAG_CODEC_CONFIG)) {
+				if (s.started) {
+					write(s, stream, buffer, info);
+				} else {
+					Packet packet;
+					packet.data.assign(buffer, buffer + info.offset + info.size);
+					packet.info = info;
+					stream.waiting.push_back(std::move(packet));
+				}
+			}
+			if (info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) stream.ended = true;
+			AMediaCodec_releaseOutputBuffer(stream.codec, index, false);
+			any = true;
+		}
+		return any;
+	}
+
+	// copies one block into the encoder; an empty block with "end" closes the stream
+	bool feed(Session& s, Stream& stream, uint8_t const* data, size_t size, int64_t timeUs, bool end) {
+		for (int i = 0; i < WAIT_TRIES; i++) {
+			auto index = AMediaCodec_dequeueInputBuffer(stream.codec, WAIT_US);
+			if (index < 0) {
+				drain(s, stream, 0);
+				continue;
+			}
+			size_t capacity = 0;
+			auto buffer = AMediaCodec_getInputBuffer(stream.codec, index, &capacity);
+			if (!buffer || capacity < size) return false;
+			if (size) std::memcpy(buffer, data, size);
+			AMediaCodec_queueInputBuffer(
+				stream.codec, index, 0, size, timeUs, end ? AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM : 0
+			);
+			return true;
+		}
+		return false;
+	}
+
+	// ----- sound -----
+
+	bool feedAudioUntil(Session& s, int64_t pairs) {
+		if (!s.audio.codec) return true;
+		int16_t block[1024 * 2];
+		while (s.samples < pairs) {
+			for (size_t i = 0; i < 1024; i++) {
+				size_t at = s.songStart + static_cast<size_t>(s.samples) + i;
+				bool inside = at * 2 + 1 < s.song.size();
+				block[i * 2] = inside ? s.song[at * 2] : 0;
+				block[i * 2 + 1] = inside ? s.song[at * 2 + 1] : 0;
+			}
+			int64_t timeUs = s.samples * 1000000 / s.rate;
+			if (!feed(s, s.audio, reinterpret_cast<uint8_t const*>(block), sizeof(block), timeUs, false)) return false;
+			s.samples += 1024;
+			drain(s, s.audio, 0);
+		}
+		return true;
+	}
+
+	std::string songPath(PlayLayer* level) {
+		auto info = level->m_level;
+		std::string path;
+		if (info->m_songID > 0) {
+			path = MusicDownloadManager::sharedState()->pathForSong(info->m_songID);
+		} else {
+			std::string name = LevelTools::getAudioFileName(info->m_audioTrack);
+			path = CCFileUtils::get()->fullPathForFilename(name.c_str(), false);
+		}
+		// files inside the game package need their own address
+		if (path.starts_with("assets/")) path = "file:///android_asset/" + path.substr(7);
+		return path;
+	}
+
+	// decodes the whole song to 16-bit stereo
+	bool loadSong(Session& s, std::string const& path) {
+		auto system = FMODAudioEngine::sharedEngine()->m_system;
+		FMOD::Sound* sound = nullptr;
+		if (system->createSound(path.c_str(), FMOD_OPENONLY | FMOD_ACCURATETIME, nullptr, &sound) != FMOD_OK) {
+			return false;
+		}
+		FMOD_SOUND_FORMAT format = FMOD_SOUND_FORMAT_NONE;
+		int channels = 0;
+		int bits = 0;
+		float rate = 0.f;
+		sound->getFormat(nullptr, &format, &channels, &bits);
+		sound->getDefaults(&rate, nullptr);
+
+		bool isFloat = format == FMOD_SOUND_FORMAT_PCMFLOAT;
+		bool is16 = format == FMOD_SOUND_FORMAT_PCM16;
+		if ((!isFloat && !is16) || channels < 1 || rate < 8000.f) {
+			sound->release();
+			return false;
+		}
+		s.rate = static_cast<int>(rate);
+
+		size_t step = static_cast<size_t>(channels) * (isFloat ? 4 : 2);
+		std::vector<uint8_t> chunk(step * 4096);
+		// 20 minutes at most
+		while (s.song.size() < static_cast<size_t>(s.rate) * 2 * 1200) {
+			unsigned int got = 0;
+			auto result = sound->readData(chunk.data(), static_cast<unsigned int>(chunk.size()), &got);
+			for (size_t at = 0; at + step <= got; at += step) {
+				for (int side = 0; side < 2; side++) {
+					size_t channel = static_cast<size_t>(std::min(side, channels - 1));
+					int16_t value = 0;
+					if (isFloat) {
+						float f = 0.f;
+						std::memcpy(&f, chunk.data() + at + channel * 4, 4);
+						value = static_cast<int16_t>(std::clamp(f, -1.f, 1.f) * 32767.f);
+					} else {
+						std::memcpy(&value, chunk.data() + at + channel * 2, 2);
+					}
+					s.song.push_back(value);
+				}
+			}
+			if (result != FMOD_OK || got == 0) break;
+		}
+		sound->release();
+		return !s.song.empty();
+	}
+
+	void muteGame(bool mute) {
+		FMOD::ChannelGroup* master = nullptr;
+		FMODAudioEngine::sharedEngine()->m_system->getMasterChannelGroup(&master);
+		if (master) master->setMute(mute);
+	}
+
+	// ----- picture -----
+
+	// Scales the RGBA picture (bottom row first) into NV12 with black bars where needed.
+	void convert(Session& s, int sourceW, int sourceH) {
+		int w = s.width;
+		int h = s.height;
+		float scale = std::min(static_cast<float>(w) / sourceW, static_cast<float>(h) / sourceH);
+		int drawW = std::min(w, static_cast<int>(sourceW * scale + 0.5f)) & ~1;
+		int drawH = std::min(h, static_cast<int>(sourceH * scale + 0.5f)) & ~1;
+		int left = (w - drawW) / 2 & ~1;
+		int top = (h - drawH) / 2 & ~1;
+
+		s.nv12.assign(static_cast<size_t>(w) * h * 3 / 2, 16);
+		std::fill(s.nv12.begin() + static_cast<size_t>(w) * h, s.nv12.end(), 128);
+
+		std::vector<int> columns(drawW);
+		for (int x = 0; x < drawW; x++) columns[x] = x * sourceW / drawW * 4;
+
+		uint8_t* luma = s.nv12.data();
+		uint8_t* chroma = luma + static_cast<size_t>(w) * h;
+		for (int y = 0; y < drawH; y++) {
+			int row = sourceH - 1 - y * sourceH / drawH;
+			uint8_t const* source = s.pixels.data() + static_cast<size_t>(row) * sourceW * 4;
+			uint8_t* out = luma + static_cast<size_t>(top + y) * w + left;
+			for (int x = 0; x < drawW; x++) {
+				uint8_t const* p = source + columns[x];
+				out[x] = static_cast<uint8_t>(((66 * p[0] + 129 * p[1] + 25 * p[2] + 128) >> 8) + 16);
+			}
+			if (y % 2) continue;
+			uint8_t* uv = chroma + static_cast<size_t>((top + y) / 2) * w + left;
+			for (int x = 0; x < drawW; x += 2) {
+				uint8_t const* p = source + columns[x];
+				uv[x] = static_cast<uint8_t>(((-38 * p[0] - 74 * p[1] + 112 * p[2] + 128) >> 8) + 128);
+				uv[x + 1] = static_cast<uint8_t>(((112 * p[0] - 94 * p[1] - 18 * p[2] + 128) >> 8) + 128);
+			}
+		}
+	}
+
+	bool grab(Session& s, PlayLayer* level) {
+		auto size = CCDirector::get()->getWinSizeInPixels();
+		int w = static_cast<int>(size.width);
+		int h = static_cast<int>(size.height);
+		s.pixels.resize(static_cast<size_t>(w) * h * 4);
+
+		s.texture->beginWithClear(0.f, 0.f, 0.f, 1.f);
+		level->visit();
+		glPixelStorei(GL_PACK_ALIGNMENT, 1);
+		glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, s.pixels.data());
+		s.texture->end();
+
+		convert(s, w, h);
+		return feed(s, s.video, s.nv12.data(), s.nv12.size(), s.frames * 1000000 / s.fps, false);
+	}
+
+	// ----- start and stop -----
+
+	std::string begin(PlayLayer* level) {
+		auto s = std::make_unique<Session>();
+		s->fps = renderer::fps();
+		s->height = renderer::height();
+		s->width = s->height * 16 / 9 & ~15;
+
+		std::string name = macro::exportName();
+		if (name.ends_with(".gdr")) name.resize(name.size() - 4);
+		std::filesystem::path path;
+		std::error_code ec;
+		for (int i = 1;; i++) {
+			path = folder() / fmt::format("{}_{}.mp4", name, i);
+			if (!std::filesystem::exists(path, ec)) break;
+		}
+		s->path = path.string();
+
+		auto video = AMediaFormat_new();
+		AMediaFormat_setString(video, "mime", "video/avc");
+		AMediaFormat_setInt32(video, "width", s->width);
+		AMediaFormat_setInt32(video, "height", s->height);
+		AMediaFormat_setInt32(video, "color-format", COLOR_NV12);
+		AMediaFormat_setInt32(video, "bitrate", s->width * s->height * s->fps / 6);
+		AMediaFormat_setInt32(video, "frame-rate", s->fps);
+		AMediaFormat_setInt32(video, "i-frame-interval", 1);
+		s->video.codec = makeEncoder("video/avc", video);
+		if (!s->video.codec) return "The phone could not start the video encoder";
+
+		std::string warning;
+		if (renderer::sound()) {
+			if (loadSong(*s, songPath(level))) {
+				auto audio = AMediaFormat_new();
+				AMediaFormat_setString(audio, "mime", "audio/mp4a-latm");
+				AMediaFormat_setInt32(audio, "sample-rate", s->rate);
+				AMediaFormat_setInt32(audio, "channel-count", 2);
+				AMediaFormat_setInt32(audio, "bitrate", 160000);
+				AMediaFormat_setInt32(audio, "aac-profile", 2);
+				AMediaFormat_setInt32(audio, "max-input-size", 8192);
+				s->audio.codec = makeEncoder("audio/mp4a-latm", audio);
+				float offset = level->m_levelSettings ? level->m_levelSettings->m_songOffset : 0.f;
+				s->songStart = static_cast<size_t>(std::max(0.f, offset) * s->rate);
+			}
+			if (!s->audio.codec) warning = "No song found, rendering without sound";
+		}
+
+		s->file = ::open(s->path.c_str(), O_CREAT | O_TRUNC | O_RDWR, 0644);
+		if (s->file >= 0) s->muxer = AMediaMuxer_new(s->file, AMEDIAMUXER_OUTPUT_FORMAT_MPEG_4);
+		if (!s->muxer) return "Could not create the video file";
+
+		auto size = CCDirector::get()->getWinSize();
+		s->texture = CCRenderTexture::create(
+			static_cast<int>(size.width), static_cast<int>(size.height), kCCTexture2DPixelFormat_RGBA8888, GL_DEPTH24_STENCIL8_OES
+		);
+		if (!s->texture) return "Could not create the picture buffer";
+
+		// the label is on the scene, so it is not part of the video
+		auto label = CCLabelBMFont::create("Rendering...", "bigFont.fnt");
+		label->setScale(0.35f);
+		label->setPosition(ccp(size.width / 2.f, 10.f));
+		if (auto scene = CCDirector::get()->getRunningScene()) scene->addChild(label, 500);
+		s->label = label;
+
+		if (!macro::setPlaying(true)) {
+			label->removeFromParent();
+			return "Record or load a macro first";
+		}
+		if (!warning.empty()) Notification::create(warning, NotificationIcon::Warning)->show();
+
+		muteGame(true);
+		s_completed = false;
+		s_session = std::move(s);
+		level->resetLevelFromStart();
+		return "";
+	}
+
+	void finish() {
+		if (!s_session) return;
+		auto s = std::move(s_session);
+		muteGame(false);
+		macro::setPlaying(false);
+		if (s->label) s->label->removeFromParent();
+
+		feedAudioUntil(*s, s->frames * s->rate / s->fps);
+		for (auto stream : {&s->video, &s->audio}) {
+			if (!stream->codec) continue;
+			feed(*s, *stream, nullptr, 0, s->frames * 1000000 / s->fps, true);
+		}
+		for (int i = 0; i < WAIT_TRIES; i++) {
+			drain(*s, s->video, WAIT_US);
+			drain(*s, s->audio, WAIT_US);
+			if (s->video.ended && (!s->audio.codec || s->audio.ended)) break;
+		}
+		bool ok = s->started && s->frames > 0 && AMediaMuxer_stop(s->muxer) == AMEDIA_OK;
+		std::string path = s->path;
+		s.reset();
+
+		if (ok) {
+			Mod::get()->setSavedValue<std::string>("last-video", path);
+			Notification::create("Video ready: Macro, Export, Save video", NotificationIcon::Success, 4.f)->show();
+		} else {
+			std::error_code ec;
+			std::filesystem::remove(path, ec);
+			Notification::create("The video could not be written", NotificationIcon::Error, 4.f)->show();
+		}
+	}
+}
+
+#endif
+
+// ---------------------------------------------------------------
+
+namespace renderer {
+	bool available() {
+#ifdef GEODE_IS_ANDROID
+		return true;
+#else
+		return false;
+#endif
+	}
+
+	bool isRendering() {
+#ifdef GEODE_IS_ANDROID
+		return s_pending || s_session != nullptr;
+#else
+		return false;
+#endif
+	}
+
+	int height() {
+		int i = Mod::get()->getSavedValue<int>("video-height", 1);
+		return HEIGHTS[i >= 0 && i < 3 ? i : 1];
+	}
+
+	void cycleHeight() {
+		int i = Mod::get()->getSavedValue<int>("video-height", 1);
+		Mod::get()->setSavedValue<int>("video-height", (i + 1) % 3);
+	}
+
+	int fps() {
+		return Mod::get()->getSavedValue<bool>("video-30", false) ? 30 : 60;
+	}
+
+	void cycleFps() {
+		Mod::get()->setSavedValue<bool>("video-30", !Mod::get()->getSavedValue<bool>("video-30", false));
+	}
+
+	bool sound() {
+		return !Mod::get()->getSavedValue<bool>("video-mute", false);
+	}
+
+	void toggleSound() {
+		Mod::get()->setSavedValue<bool>("video-mute", sound());
+	}
+
+	std::string request() {
+		if (!available()) return "Video rendering works on Android only";
+		auto level = PlayLayer::get();
+		if (!level) return "Open a level, pause and start the render there";
+		if (level->m_isPracticeMode) return "Leave practice mode first";
+		if (!macro::hasInputs()) return "Record or load a macro first";
+		s_pending = true;
+		return "";
+	}
+
+	float beforeFrame() {
+#ifdef GEODE_IS_ANDROID
+		auto level = PlayLayer::get();
+		if (s_pending && level && !level->m_isPaused) {
+			s_pending = false;
+			auto error = begin(level);
+			if (!error.empty()) Notification::create(error, NotificationIcon::Error, 4.f)->show();
+		}
+		if (!s_session) return 0.f;
+		// pausing or leaving the level ends the video
+		if (!level || level->m_isPaused) {
+			finish();
+			return 0.f;
+		}
+		return 1.f / static_cast<float>(s_session->fps);
+#else
+		return 0.f;
+#endif
+	}
+
+	void afterFrame() {
+#ifdef GEODE_IS_ANDROID
+		auto level = PlayLayer::get();
+		if (!s_session || !level) return;
+		auto& s = *s_session;
+
+		bool ok = grab(s, level);
+		if (ok) {
+			s.frames++;
+			drain(s, s.video, 0);
+			ok = feedAudioUntil(s, s.frames * s.rate / s.fps);
+		}
+		if (s.label) {
+			s.label->setString(fmt::format("Rendering {}%, pause to stop", level->getCurrentPercentInt()).c_str());
+		}
+
+		bool dead = level->m_player1 && level->m_player1->m_isDead;
+		if (s.tail < 0.f && (s_completed || dead)) s.tail = s_completed ? TAIL_COMPLETE : TAIL_DEATH;
+		if (s.tail >= 0.f) {
+			s.tail -= 1.f / s.fps;
+			if (s.tail < 0.f) ok = false;
+		}
+
+		if (!ok) {
+			bool completed = s_completed;
+			finish();
+			// safe mode kept the finished level on screen, restart it now
+			if (completed) level->resetLevel();
+		}
+#endif
+	}
+
+	bool holdCompletion() {
+#ifdef GEODE_IS_ANDROID
+		if (!s_session) return false;
+		s_completed = true;
+		return true;
+#else
+		return false;
+#endif
+	}
+
+	std::string lastVideo() {
+		std::string path = Mod::get()->getSavedValue<std::string>("last-video", "");
+		std::error_code ec;
+		if (path.empty() || !std::filesystem::exists(std::filesystem::path(path), ec)) return "";
+		return path;
+	}
+}
+
+#ifdef GEODE_IS_ANDROID
+class $modify(RendererPlayLayer, PlayLayer) {
+	void onQuit() {
+		s_pending = false;
+		finish();
+		PlayLayer::onQuit();
+	}
+};
+#endif
