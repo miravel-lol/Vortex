@@ -30,6 +30,8 @@ Open the menu with the **round Vortex button** (drag it anywhere you like). Insi
 
 Record and replay your runs, rename and delete them. Vortex saves in its own **.vrtx** format, imports GDR macros and exports to **GDR** for other bots.
 
+**Video render** (Android): turns a macro replay into an .mp4 with the song of the level, up to 1080p at 60 FPS.
+
 ## Visual and interface
 
 Layout mode, rainbow icon, wave trail, switches for death effect, particles, shake and pulse, FPS and CPS counters, click display, exact percent, confirm exit and more.

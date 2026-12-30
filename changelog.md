@@ -25,6 +25,7 @@ The first full release of Vortex.
 - Record and replay in the .vrtx format
 - Rename and delete macros
 - Import and export GDR
+- Video render of macro replays (Android)
 
 ## Visual and interface
 
