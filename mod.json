@@ -6,10 +6,17 @@
 	},
 	"id": "miravel.vortex",
 	"name": "Vortex",
-	"version": "v0.23.0",
+	"version": "v0.23.1",
 	"developer": "Miravel",
 	"description": "Vortex: custom mod menu with cheats and utilities.",
 	"settings": {
+		"test-off": {
+			"type": "string",
+			"name": "Test: switch off",
+			"description": "For finding a crash. Switches a part of Vortex off. Restart the game after changing it.",
+			"default": "nothing",
+			"one-of": ["nothing", "everything", "menu", "level", "gamelayer", "objects"]
+		},
 		"open-menu": {
 			"type": "keybind",
 			"name": "Open menu",
