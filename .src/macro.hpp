@@ -44,6 +44,9 @@ namespace macro {
 
 	void onLevelComplete();
 
+	// writes the macro to "<level> path.vrtx", over the one from before; returns a message
+	std::string savePath();
+
 	// replaces the macro with presses (step, steps held)
 	void loadPresses(std::vector<std::pair<int, int>> const& presses);
 }

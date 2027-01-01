@@ -84,10 +84,25 @@ namespace {
 		return static_cast<int>(std::llround(layer->m_gameState.m_levelTime * 240));
 	}
 
+	// the furthest path becomes the current macro; returns what happened to it
+	std::string keepPath(bool completed) {
+		std::vector<std::pair<int, int>> presses;
+		for (auto const& p : completed ? s_search.presses() : s_search.best()) presses.push_back({p.at, p.hold});
+		if (presses.empty()) return "";
+		macro::loadPresses(presses);
+		// a finished level gets its own file, an unfinished path replaces the one before
+		auto saved = completed ? macro::save() : macro::savePath();
+		macro::setPlaying(false);
+		return saved;
+	}
+
 	void gaveUpNotice() {
 		int best = static_cast<int>(s_best);
 		finish();
-		Notification::create(fmt::format("Pathfinder gave up at {}%", best), NotificationIcon::Warning, 5.f)->show();
+		auto saved = keepPath(false);
+		Notification::create(
+			fmt::format("Pathfinder gave up at {}%. {}", best, saved), NotificationIcon::Warning, 5.f
+		)->show();
 	}
 }
 
@@ -127,7 +142,9 @@ namespace pathfinder {
 		if (!s_running) return "Pathfinder is off";
 		finish();
 		s_canResume = true;
-		return "Search stopped. Start again to continue";
+		auto saved = keepPath(false);
+		if (saved.empty()) return "Search stopped. Start again to continue";
+		return fmt::format("Stopped at {:.0f}%. {}", s_best, saved);
 	}
 
 	std::string status() {
@@ -136,13 +153,9 @@ namespace pathfinder {
 	}
 
 	void onLevelComplete() {
-		std::vector<std::pair<int, int>> presses;
-		for (auto const& p : s_search.presses()) presses.push_back({p.at, p.hold});
-		// what was pressed in this attempt is the macro
-		macro::loadPresses(presses);
-		auto saved = macro::save();
-		macro::setPlaying(false);
+		// first stop pressing, then what was pressed in this attempt is the macro
 		finish();
+		auto saved = keepPath(true);
 		Notification::create(
 			fmt::format("Path found in {} tries. {}", s_attempts, saved),
 			NotificationIcon::Success, 5.f
@@ -161,7 +174,10 @@ class $modify(PathfinderLayer, PlayLayer) {
 	}
 
 	void onQuit() {
-		if (s_running) finish();
+		if (s_running) {
+			finish();
+			keepPath(false);
+		}
 		PlayLayer::onQuit();
 	}
 

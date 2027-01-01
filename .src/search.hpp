@@ -99,8 +99,14 @@ namespace pathfinder {
 		// what the current attempt has pressed so far
 		std::vector<Press> const& presses() const { return m_played; }
 
+		// the presses of the attempt that got furthest, the current one included
+		std::vector<Press> const& best() const {
+			return static_cast<int>(m_trace.size()) > m_bestStep ? m_played : m_best;
+		}
+
 		// the attempt died at this step; false when there is nothing left to try
 		bool died(int step) {
+			this->keep(step);
 			// slots that were never reached
 			while (!m_nodes.empty() && m_nodes.back().flight && m_nodes.back().at > step) m_nodes.pop_back();
 
@@ -120,6 +126,7 @@ namespace pathfinder {
 
 		// the attempt reached a state that is known to lead nowhere
 		bool gaveUp() {
+			this->keep(static_cast<int>(m_trace.size()));
 			return this->advance(EXHAUSTED) || this->refine();
 		}
 
@@ -155,6 +162,12 @@ namespace pathfinder {
 				hash *= 1099511628211ull;
 			}
 			return hash;
+		}
+
+		void keep(int step) {
+			if (step <= m_bestStep) return;
+			m_bestStep = step;
+			m_best = m_played;
 		}
 
 		// slots are in the order of time, so the one in use only moves forward
@@ -293,6 +306,8 @@ namespace pathfinder {
 		std::vector<Node> m_nodes;
 		std::vector<Sample> m_trace;  // of this attempt, indexed by physics step
 		std::vector<Press> m_played;
+		std::vector<Press> m_best;
+		int m_bestStep = 0;
 		bool m_down = false;
 		std::size_t m_cursor = 0;
 		std::unordered_map<std::uint64_t, int> m_known;  // presses on the ground

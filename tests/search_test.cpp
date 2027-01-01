@@ -126,6 +126,19 @@ int main() {
 	assert(solve(longLevel, n));
 	printf("60 spikes: %d attempts\n", n);
 
+	// a stopped search still has its furthest path
+	pathfinder::Search stopped;
+	Level two{{200, 500}, {}, {}, 800};
+	int furthest = 0;
+	for (int i = 0; i < 12; i++) {
+		int result = run(stopped, two);
+		furthest = std::max(furthest, result);
+		if (result == two.end) break;
+		stopped.died(result);
+	}
+	auto kept = stopped.best();
+	assert(furthest > 200 && !kept.empty());
+
 	assert(!solve({{200}, {200}, {}, 600}, n));
 	printf("impossible level: gave up after %d attempts\n", n);
 

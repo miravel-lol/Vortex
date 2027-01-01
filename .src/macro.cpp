@@ -291,9 +291,21 @@ namespace macro {
 		return fmt::format("Ready: {} inputs", count);
 	}
 
+	// writes the current macro under this name, returns false on failure
+	static bool writeAs(std::string const& name) {
+		std::error_code ec;
+		auto dir = folder();
+		std::filesystem::create_directories(dir, ec);
+
+		std::ofstream file(dir / (name + ".vrtx"), std::ios::binary);
+		auto data = encode();
+		file.write(reinterpret_cast<char const*>(data.data()), static_cast<std::streamsize>(data.size()));
+		file.close();
+		return static_cast<bool>(file);
+	}
+
 	// writes the current macro to a new file, returns its name (empty on failure)
 	static std::string writeFile() {
-
 		std::error_code ec;
 		auto dir = folder();
 		std::filesystem::create_directories(dir, ec);
@@ -304,12 +316,14 @@ namespace macro {
 			name = fmt::format("{}_{}", base, i);
 		}
 
-		std::ofstream file(dir / (name + ".vrtx"), std::ios::binary);
-		auto data = encode();
-		file.write(reinterpret_cast<char const*>(data.data()), static_cast<std::streamsize>(data.size()));
-		file.close();
-		if (!file) return "";
-		return name;
+		return writeAs(name) ? name : "";
+	}
+
+	std::string savePath() {
+		if (s_inputs.empty()) return "Nothing to save";
+		std::string name = safeName(s_levelName) + " path";
+		if (!writeAs(name)) return "Could not save the macro";
+		return fmt::format("Saved: {}.vrtx", name);
 	}
 
 	std::string save() {
