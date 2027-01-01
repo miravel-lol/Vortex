@@ -114,8 +114,8 @@ class $modify(VortexSpeed, CCScheduler) {
 
 		auto play = PlayLayer::get();
 		bool inGame = play && !play->m_isPaused && !play->m_hasCompletedLevel;
-		// the search runs four times faster than the game
-		s_appliedSpeed = inGame ? (pathfinder::isRunning() ? 4.f : getSpeed()) : 1.f;
+		// the search runs ten times faster than the game
+		s_appliedSpeed = inGame ? (pathfinder::isRunning() ? 10.f : getSpeed()) : 1.f;
 		CCScheduler::update(dt * s_appliedSpeed);
 	}
 };
@@ -125,7 +125,7 @@ class $modify(VortexSpeed, CCScheduler) {
 // ---------------------------------------------------------------
 
 static const float PI_F = 3.14159265f;
-static const char* VORTEX_VERSION = "v0.23.1";
+static const char* VORTEX_VERSION = "v0.24.0";
 
 static const int PALETTE_COUNT = 10;
 static const ccColor3B PALETTE[PALETTE_COUNT] = {
@@ -619,7 +619,7 @@ static char const* tileHelp(int tile) {
 		case TILE_RENDER: return "Pause in a level, then press.\nThe macro plays from the start.";
 		case TILE_SAVEVIDEO: return "Copies the last video to your files.";
 		case TILE_EXPORTGDR: return "Saves the macro for other bots.";
-		case TILE_PATHFINDER: return "Experimental: searches for a way\nthrough short cube levels.";
+		case TILE_PATHFINDER: return "Experimental: searches for a way\nthrough cube levels.";
 		default: return "";
 	}
 }

@@ -5,6 +5,7 @@
 #include <Geode/modify/PlayLayer.hpp>
 
 #include "macro.hpp"
+#include "picture.hpp"
 #include "renderer.hpp"
 
 #include <algorithm>
@@ -106,16 +107,15 @@ namespace {
 			director->setProjection(director->getProjection());
 		}
 
-		// clipping inside the off-screen picture must use the picture's own pixels
-		void intoPicture(bool inside) {
+		// drawing and clipping inside the off-screen picture use the picture's own pixels
+		void intoPicture(bool inside, int width = 0, int height = 0) {
 			auto view = CCEGLView::get();
 			auto shape = view->m_obDesignResolutionSize;
 			auto screen = view->m_obScreenSize;
-			float factor = CCDirector::get()->getContentScaleFactor();
-			view->m_fScaleX = inside ? factor : screen.width / shape.width;
-			view->m_fScaleY = inside ? factor : screen.height / shape.height;
+			view->m_fScaleX = (inside ? width : screen.width) / shape.width;
+			view->m_fScaleY = (inside ? height : screen.height) / shape.height;
 			view->m_obViewPortRect = inside
-				? CCRect(0.f, 0.f, shape.width * factor, shape.height * factor)
+				? CCRect(0.f, 0.f, width, height)
 				: CCRect(0.f, 0.f, screen.width, screen.height);
 		}
 
@@ -149,6 +149,7 @@ namespace {
 
 		int width = 0;
 		int height = 0;
+		int scale = 2;  // drawn this many times larger and then averaged down
 		int fps = 60;
 		int64_t frames = 0;
 		float tail = -1.f;  // counts down once the level is over
@@ -187,6 +188,30 @@ namespace {
 			codec = nullptr;
 		}
 		return codec;
+	}
+
+	// asks for the best first, then for less when the phone refuses
+	AMediaCodec* makeVideoEncoder(int width, int height, int fps) {
+		for (int attempt = 0; attempt < 3; attempt++) {
+			auto format = AMediaFormat_new();
+			AMediaFormat_setString(format, "mime", "video/avc");
+			AMediaFormat_setInt32(format, "width", width);
+			AMediaFormat_setInt32(format, "height", height);
+			AMediaFormat_setInt32(format, "color-format", COLOR_NV12);
+			AMediaFormat_setInt32(format, "bitrate", width * height * fps / (attempt < 2 ? 4 : 6));
+			AMediaFormat_setInt32(format, "frame-rate", fps);
+			AMediaFormat_setInt32(format, "i-frame-interval", 1);
+			// BT.709, limited range
+			AMediaFormat_setInt32(format, "color-standard", 1);
+			AMediaFormat_setInt32(format, "color-range", 2);
+			AMediaFormat_setInt32(format, "color-transfer", 3);
+			if (attempt == 0) {
+				AMediaFormat_setInt32(format, "profile", 8);     // High
+				AMediaFormat_setInt32(format, "level", 0x2000);  // 4.2, up to 1080p60
+			}
+			if (auto codec = makeEncoder("video/avc", format)) return codec;
+		}
+		return nullptr;
 	}
 
 	void write(Session& s, Stream& stream, uint8_t const* data, AMediaCodecBufferInfo const& info) {
@@ -352,46 +377,10 @@ namespace {
 
 	// ----- picture -----
 
-	// Scales the RGBA picture (bottom row first) into NV12 with black bars where needed.
-	void convert(Session& s, int sourceW, int sourceH) {
-		int w = s.width;
-		int h = s.height;
-		float scale = std::min(static_cast<float>(w) / sourceW, static_cast<float>(h) / sourceH);
-		int drawW = std::min(w, static_cast<int>(sourceW * scale + 0.5f)) & ~1;
-		int drawH = std::min(h, static_cast<int>(sourceH * scale + 0.5f)) & ~1;
-		int left = (w - drawW) / 2 & ~1;
-		int top = (h - drawH) / 2 & ~1;
-
-		s.nv12.assign(static_cast<size_t>(w) * h * 3 / 2, 16);
-		std::fill(s.nv12.begin() + static_cast<size_t>(w) * h, s.nv12.end(), 128);
-
-		std::vector<int> columns(drawW);
-		for (int x = 0; x < drawW; x++) columns[x] = x * sourceW / drawW * 4;
-
-		uint8_t* luma = s.nv12.data();
-		uint8_t* chroma = luma + static_cast<size_t>(w) * h;
-		for (int y = 0; y < drawH; y++) {
-			int row = sourceH - 1 - y * sourceH / drawH;
-			uint8_t const* source = s.pixels.data() + static_cast<size_t>(row) * sourceW * 4;
-			uint8_t* out = luma + static_cast<size_t>(top + y) * w + left;
-			for (int x = 0; x < drawW; x++) {
-				uint8_t const* p = source + columns[x];
-				out[x] = static_cast<uint8_t>(((66 * p[0] + 129 * p[1] + 25 * p[2] + 128) >> 8) + 16);
-			}
-			if (y % 2) continue;
-			uint8_t* uv = chroma + static_cast<size_t>((top + y) / 2) * w + left;
-			for (int x = 0; x < drawW; x += 2) {
-				uint8_t const* p = source + columns[x];
-				uv[x] = static_cast<uint8_t>(((-38 * p[0] - 74 * p[1] + 112 * p[2] + 128) >> 8) + 128);
-				uv[x + 1] = static_cast<uint8_t>(((112 * p[0] - 94 * p[1] - 18 * p[2] + 128) >> 8) + 128);
-			}
-		}
-	}
-
+	// the level is drawn right at the size of the video, not at the size of the phone's
 	bool grab(Session& s, PlayLayer* level) {
-		auto size = CCDirector::get()->getWinSizeInPixels();
-		int w = static_cast<int>(size.width);
-		int h = static_cast<int>(size.height);
+		int w = s.width * s.scale;
+		int h = s.height * s.scale;
 		s.pixels.resize(static_cast<size_t>(w) * h * 4);
 
 		// the buttons and the progress bar stay out of the video
@@ -403,8 +392,12 @@ namespace {
 			hidden[i]->setVisible(false);
 		}
 
-		s.screen.intoPicture(true);
+		s.screen.intoPicture(true, w, h);
 		s.texture->beginWithClear(0.f, 0.f, 0.f, 1.f);
+		// the buffer has its own size: take the game's usual view of the level and let it fill the buffer
+		auto director = CCDirector::get();
+		director->setProjection(director->getProjection());
+		glViewport(0, 0, w, h);
 		level->visit();
 		glPixelStorei(GL_PACK_ALIGNMENT, 1);
 		glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, s.pixels.data());
@@ -415,7 +408,7 @@ namespace {
 			if (hidden[i]) hidden[i]->setVisible(shown[i]);
 		}
 
-		convert(s, w, h);
+		picture::toNV12(s.pixels.data(), s.width, s.height, s.scale, s.nv12.data());
 		return feed(s, s.video, s.nv12.data(), s.nv12.size(), s.frames * 1000000 / s.fps, false);
 	}
 
@@ -437,16 +430,9 @@ namespace {
 		}
 		s->path = path.string();
 
-		auto video = AMediaFormat_new();
-		AMediaFormat_setString(video, "mime", "video/avc");
-		AMediaFormat_setInt32(video, "width", s->width);
-		AMediaFormat_setInt32(video, "height", s->height);
-		AMediaFormat_setInt32(video, "color-format", COLOR_NV12);
-		AMediaFormat_setInt32(video, "bitrate", s->width * s->height * s->fps / 6);
-		AMediaFormat_setInt32(video, "frame-rate", s->fps);
-		AMediaFormat_setInt32(video, "i-frame-interval", 1);
-		s->video.codec = makeEncoder("video/avc", video);
+		s->video.codec = makeVideoEncoder(s->width, s->height, s->fps);
 		if (!s->video.codec) return "The phone could not start the video encoder";
+		s->nv12.resize(static_cast<size_t>(s->width) * s->height * 3 / 2);
 
 		std::string warning;
 		if (renderer::sound()) {
@@ -455,7 +441,7 @@ namespace {
 				AMediaFormat_setString(audio, "mime", "audio/mp4a-latm");
 				AMediaFormat_setInt32(audio, "sample-rate", s->rate);
 				AMediaFormat_setInt32(audio, "channel-count", 2);
-				AMediaFormat_setInt32(audio, "bitrate", 160000);
+				AMediaFormat_setInt32(audio, "bitrate", 192000);
 				AMediaFormat_setInt32(audio, "aac-profile", 2);
 				AMediaFormat_setInt32(audio, "max-input-size", 8192);
 				s->audio.codec = makeEncoder("audio/mp4a-latm", audio);
@@ -472,8 +458,14 @@ namespace {
 		s->screen.apply();
 		remakeShaders(level);
 		auto size = CCDirector::get()->getWinSize();
+		GLint limit = 0;
+		glGetIntegerv(GL_MAX_TEXTURE_SIZE, &limit);
+		if (s->width * s->scale > limit) s->scale = 1;
+		float factor = CCDirector::get()->getContentScaleFactor();
 		s->texture = CCRenderTexture::create(
-			static_cast<int>(size.width), static_cast<int>(size.height), kCCTexture2DPixelFormat_RGBA8888, GL_DEPTH24_STENCIL8_OES
+			static_cast<int>(std::ceil(s->width * s->scale / factor)),
+			static_cast<int>(std::ceil(s->height * s->scale / factor)),
+			kCCTexture2DPixelFormat_RGBA8888, GL_DEPTH24_STENCIL8_OES
 		);
 		if (!s->texture) {
 			s.reset();
