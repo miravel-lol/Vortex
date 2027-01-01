@@ -477,6 +477,26 @@ namespace macro {
 		return names;
 	}
 
+	void loadPresses(std::vector<std::pair<int, int>> const& presses) {
+		s_inputs.clear();
+		for (auto const& [at, hold] : presses) {
+			s_inputs.push_back({at, 1, true, true});
+			s_inputs.push_back({at + hold, 1, true, false});
+		}
+		if (auto play = PlayLayer::get(); play && play->m_level) {
+			std::string name = play->m_level->m_levelName;
+			s_levelName = name;
+			s_levelID = play->m_level->m_levelID.value();
+		}
+		s_mode = Mode::Playing;
+		s_live = false;
+		s_clearPending = false;
+	}
+
+	bool isLive() {
+		return s_live;
+	}
+
 	void onLevelComplete() {
 		if (s_mode == Mode::Recording && s_live) {
 			s_mode = Mode::Idle;

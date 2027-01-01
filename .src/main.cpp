@@ -16,6 +16,7 @@
 #include "renderer.hpp"
 #include "layout.hpp"
 #include "macro.hpp"
+#include "pathfinder.hpp"
 #include "stepper.hpp"
 #include "themes.hpp"
 #include "trajectory.hpp"
@@ -44,7 +45,7 @@ static float getSpeed() {
 static bool opt(const char* name);
 
 static bool anyCheatActive() {
-	return isNoclip() || getSpeed() != 1.f || opt("autoclick") ||
+	return isNoclip() || getSpeed() != 1.f || opt("autoclick") || pathfinder::isRunning() ||
 		macro::isPlaying() || macro::usedThisAttempt() ||
 		opt("trajectory") || trajectory::usedThisAttempt() ||
 		opt("frame-step") || stepper::usedThisAttempt() ||
@@ -113,7 +114,8 @@ class $modify(VortexSpeed, CCScheduler) {
 
 		auto play = PlayLayer::get();
 		bool inGame = play && !play->m_isPaused && !play->m_hasCompletedLevel;
-		s_appliedSpeed = inGame ? getSpeed() : 1.f;
+		// the search runs four times faster than the game
+		s_appliedSpeed = inGame ? (pathfinder::isRunning() ? 4.f : getSpeed()) : 1.f;
 		CCScheduler::update(dt * s_appliedSpeed);
 	}
 };
@@ -207,6 +209,7 @@ enum Tile {
 	TILE_ANIMATION, TILE_THEME, TILE_CLICKBOT,
 	TILE_TRAIL, TILE_SMARTSTART, TILE_GHOST, TILE_AUTOCP, TILE_STATS, TILE_CLICKSHOW, TILE_TPS, TILE_INDICATOR,
 	TILE_VIDEOSIZE, TILE_VIDEOFPS, TILE_VIDEOSOUND, TILE_RENDER, TILE_SAVEVIDEO, TILE_EXPORTGDR,
+	TILE_PATHFINDER,
 	TILE_COUNT
 };
 
@@ -616,6 +619,7 @@ static char const* tileHelp(int tile) {
 		case TILE_RENDER: return "Pause in a level, then press.\nThe macro plays from the start.";
 		case TILE_SAVEVIDEO: return "Copies the last video to your files.";
 		case TILE_EXPORTGDR: return "Saves the macro for other bots.";
+		case TILE_PATHFINDER: return "Experimental: searches for a way\nthrough short cube levels.";
 		default: return "";
 	}
 }
@@ -1187,6 +1191,7 @@ protected:
 			case TILE_TPS: return features::tps() > 240;
 			case TILE_INDICATOR: return !opt("indicator-off");
 			case TILE_VIDEOSOUND: return renderer::sound();
+			case TILE_PATHFINDER: return pathfinder::isRunning();
 			default: return false;
 		}
 	}
@@ -1242,6 +1247,7 @@ protected:
 			case TILE_RENDER: return renderer::available() ? "Macro to .mp4" : "Android only";
 			case TILE_SAVEVIDEO: return "The last one";
 			case TILE_EXPORTGDR: return "For other bots";
+			case TILE_PATHFINDER: return pathfinder::status();
 			case TILE_CLICKSHOW: return "Buttons on screen";
 			case TILE_TPS:
 				return on ? fmt::format("{} TPS", features::tps()) : std::string("Off, experimental");
@@ -1383,6 +1389,7 @@ protected:
 		this->addTile(PAGE_PRACTICE2, 1, 0, TILE_SMARTSTART, "Smart StartPos");
 		this->addTile(PAGE_PRACTICE2, 1, 1, TILE_AUTOCP, "Auto checkpoints");
 		this->addTile(PAGE_PRACTICE2, 2, 0, TILE_STATS, "Level stats");
+		this->addTile(PAGE_PRACTICE2, 2, 1, TILE_PATHFINDER, "Pathfinder");
 
 		// the two pages of the Practice tab
 		this->addButton(
@@ -1592,6 +1599,13 @@ protected:
 			}
 			return;
 		}
+		// these would break a running search
+		if (pathfinder::isRunning() && (tile == TILE_NOCLIP || tile == TILE_AUTOCLICK || tile == TILE_TRAJECTORY ||
+			tile == TILE_STEPPER || tile == TILE_TPS || tile == TILE_SMARTSTART || tile == TILE_RECORD ||
+			tile == TILE_PLAY || tile == TILE_LOAD || tile == TILE_GDR)) {
+			this->notify("Stop Pathfinder first");
+			return;
+		}
 		switch (tile) {
 			case TILE_NOCLIP: Mod::get()->setSavedValue<bool>("noclip", !isNoclip()); break;
 			case TILE_SPEED: {
@@ -1666,6 +1680,15 @@ protected:
 			case TILE_RENDER: this->startRender(); return;
 			case TILE_SAVEVIDEO: this->saveVideo(); break;
 			case TILE_EXPORTGDR: this->onExportGdr(nullptr); break;
+			case TILE_PATHFINDER:
+				if (pathfinder::isRunning()) {
+					this->notify(pathfinder::stop());
+				} else if (isNoclip() || opt("autoclick") || opt("trajectory") || opt("frame-step") || opt("smart-start") || features::tps() > 240) {
+					this->notify("Turn off noclip, autoclick, trajectory, stepper, Smart StartPos and TPS bypass");
+				} else {
+					this->notify(pathfinder::start());
+				}
+				break;
 			default: break;
 		}
 		this->refreshTiles();
@@ -2485,6 +2508,12 @@ class $modify(CheatPlayLayer, PlayLayer) {
 	}
 
 	void levelComplete() {
+		// a level passed by the search is never saved, whatever the safe mode setting says
+		if (pathfinder::isRunning()) {
+			pathfinder::onLevelComplete();
+			this->resetLevel();
+			return;
+		}
 		macro::onLevelComplete();
 		bool safe = Mod::get()->getSettingValue<bool>("safe-mode");
 		if (safe && (anyCheatActive() || m_fields->cheated)) {

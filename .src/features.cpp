@@ -14,6 +14,7 @@
 
 #include "features.hpp"
 #include "macro.hpp"
+#include "pathfinder.hpp"
 #include "themes.hpp"
 
 using namespace geode::prelude;
@@ -330,6 +331,8 @@ class $modify(FeaturesPlayLayer, PlayLayer) {
 		PlayLayer::destroyPlayer(player, object);
 		auto f = m_fields.self();
 		if (object == m_anticheatSpike || !player || !player->m_isDead || f->deathSeen) return;
+		// deaths of the search are not the player's
+		if (pathfinder::isRunning()) return;
 		f->deathSeen = true;
 
 		float percent = std::clamp(this->getCurrentPercent(), 0.f, 100.f);

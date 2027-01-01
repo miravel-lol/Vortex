@@ -4,6 +4,7 @@ The first full release of Vortex.
 
 ## Cheats
 
+- Pathfinder (experimental): searches for a way through short cube levels
 - Noclip with accuracy counter
 - Speedhack (0.01x to 10x) and music speed
 - Autoclick

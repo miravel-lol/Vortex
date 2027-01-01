@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <utility>
 #include <vector>
 
 // Vortex macro bot: records the clicks of an attempt and plays them back.
@@ -42,4 +43,9 @@ namespace macro {
 	std::vector<std::string> list();
 
 	void onLevelComplete();
+
+	// replaces the macro with presses (step, steps held) and plays it from the next attempt
+	void loadPresses(std::vector<std::pair<int, int>> const& presses);
+	// the current attempt started from the beginning, so the macro is in use
+	bool isLive();
 }
