@@ -125,7 +125,7 @@ class $modify(VortexSpeed, CCScheduler) {
 // ---------------------------------------------------------------
 
 static const float PI_F = 3.14159265f;
-static const char* VORTEX_VERSION = "v0.24.0";
+static const char* VORTEX_VERSION = "v0.25.0";
 
 static const int PALETTE_COUNT = 10;
 static const ccColor3B PALETTE[PALETTE_COUNT] = {
@@ -619,7 +619,7 @@ static char const* tileHelp(int tile) {
 		case TILE_RENDER: return "Pause in a level, then press.\nThe macro plays from the start.";
 		case TILE_SAVEVIDEO: return "Copies the last video to your files.";
 		case TILE_EXPORTGDR: return "Saves the macro for other bots.";
-		case TILE_PATHFINDER: return "Experimental: searches for a way\nthrough cube levels.";
+		case TILE_PATHFINDER: return "Experimental: searches for a way\nthrough a level.";
 		default: return "";
 	}
 }
@@ -1241,7 +1241,10 @@ protected:
 				return on ? fmt::format("Every {:g} s", features::autoCheckpointDelay()) : std::string("Off");
 			case TILE_STATS: return "Deaths and time";
 			case TILE_INDICATOR: return on ? "Dot in the level" : "Hidden";
-			case TILE_VIDEOSIZE: return fmt::format("{}p", renderer::height());
+			case TILE_VIDEOSIZE: {
+				int height = renderer::height();
+				return fmt::format("{}p{}", height, height == 1440 ? " (2K)" : height == 2160 ? " (4K)" : "");
+			}
 			case TILE_VIDEOFPS: return fmt::format("{} FPS", renderer::fps());
 			case TILE_VIDEOSOUND: return on ? "Song of the level" : "No sound";
 			case TILE_RENDER: return renderer::available() ? "Macro to .mp4" : "Android only";

@@ -493,10 +493,6 @@ namespace macro {
 		s_clearPending = false;
 	}
 
-	bool isLive() {
-		return s_live;
-	}
-
 	void onLevelComplete() {
 		if (s_mode == Mode::Recording && s_live) {
 			s_mode = Mode::Idle;

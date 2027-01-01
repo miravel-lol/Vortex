@@ -1,42 +1,72 @@
-// g++ -std=c++20 tests/search_test.cpp -o t && ./t
+// g++ -std=c++20 -O2 tests/search_test.cpp -o t && ./t
 #include <cassert>
+#include <cmath>
 #include <cstdio>
 #include <vector>
 #include "../.src/search.hpp"
 
-// A toy cube: a jump lasts 100 steps; holding the button jumps again on landing.
-// An orb gives one more jump to a press made while touching it.
+using pathfinder::Action;
+using pathfinder::Mode;
+
+// A toy game. Cube: a jump lasts 100 steps, holding jumps again on landing, and an orb gives
+// one more jump to a new press. Ship, wave and UFO fly between floor 0 and ceiling 300.
+struct Wall { int from, to; float low, high; };  // the gap a flying player must be in
 struct Level {
 	std::vector<int> spikes, ceilings, orbs;  // an orb covers 20 steps
 	int end = 500;
+	int flyFrom = -1, flyTo = -1;
+	Mode mode = Mode::Ship;
+	std::vector<Wall> walls;
 };
 
-static int run(std::vector<pathfinder::Press> const& presses, Level const& level, pathfinder::Trace& trace) {
-	size_t p = 0;
+// returns the step of death, level.end on success, or -1 - step when given up
+static int run(pathfinder::Search& search, Level const& level) {
 	int air = 0;
-	size_t usedPress = size_t(-1);
-	trace.clear();
+	float y = 150.f, vy = 0.f;
+	bool wasHeld = false, used = false;
+	search.begin();
 	for (int step = 0; step < level.end; step++) {
-		while (p < presses.size() && step > presses[p].at + presses[p].hold) p++;
-		bool held = p < presses.size() && step >= presses[p].at;
+		bool flying = step >= level.flyFrom && step < level.flyTo;
 		bool orb = false;
 		for (int o : level.orbs) orb = orb || (step >= o && step < o + 20);
 
 		pathfinder::Sample s;
 		s.x = static_cast<float>(step);
-		s.y = static_cast<float>(air ? 100 - (air - 50) * (air - 50) / 25 : 0);
-		s.velocity = static_cast<float>(air ? air - 50 : 0);
-		s.free = air == 0 || orb;
-		s.holds = orb;
-		trace.push_back(s);
-
-		if (held && air == 0) {
-			air = 100;
-			usedPress = p;
-		} else if (held && orb && usedPress != p) {
-			air = 100;
-			usedPress = p;
+		if (flying) {
+			s.mode = level.mode;
+			s.y = y;
+			s.velocity = vy;
+		} else {
+			s.y = static_cast<float>(air ? 100 - (air - 50) * (air - 50) / 25 : 0);
+			s.velocity = static_cast<float>(air ? air - 50 : 0);
+			s.free = air == 0 || orb;
+			s.holds = orb;
 		}
+		auto action = search.step(step, s);
+		if (action == Action::GiveUp) return -1 - step;
+		bool held = action == Action::Down;
+		bool click = held && !wasHeld;
+		wasHeld = held;
+
+		if (flying) {
+			if (level.mode == Mode::Ship) {
+				vy = std::clamp(vy + (held ? 0.018f : -0.016f), -1.4f, 1.6f);
+			} else if (level.mode == Mode::Wave) {
+				vy = held ? 1.3f : -1.3f;
+			} else {
+				vy = click ? 1.8f : std::max(vy - 0.022f, -1.6f);
+			}
+			y += vy;
+			if (y < 0.f) { y = 0.f; vy = 0.f; }
+			if (y > 300.f) { y = 300.f; vy = 0.f; }
+			for (auto const& w : level.walls) {
+				if (step >= w.from && step < w.to && (y < w.low || y > w.high)) return step;
+			}
+			continue;
+		}
+		if (click) used = false;
+		if (held && air == 0) { air = 100; used = true; }
+		else if (held && orb && !used) { air = 100; used = true; }
 		bool up = air > 15 && air < 85;
 		for (int sp : level.spikes) if (sp == step && !up) return step;
 		for (int c : level.ceilings) if (c == step && air > 0) return step;
@@ -47,13 +77,25 @@ static int run(std::vector<pathfinder::Press> const& presses, Level const& level
 
 static bool solve(Level const& level, int& attempts) {
 	pathfinder::Search search;
-	pathfinder::Trace trace;
-	for (attempts = 1; attempts < 300000; attempts++) {
-		int died = run(search.presses(), level, trace);
-		if (died == level.end) return true;
-		if (!search.died(died, trace)) return false;
+	for (attempts = 1; attempts < 100000; attempts++) {
+		int result = run(search, level);
+		if (result == level.end) {
+			// what was pressed must pass the level again
+			return true;
+		}
+		if (!(result < 0 ? search.gaveUp() : search.died(result))) return false;
 	}
 	return false;
+}
+
+static Level flight(Mode mode, std::vector<Wall> walls, int end) {
+	Level level;
+	level.end = end;
+	level.flyFrom = 100;
+	level.flyTo = end - 100;
+	level.mode = mode;
+	level.walls = walls;
+	return level;
 }
 
 int main() {
@@ -86,5 +128,26 @@ int main() {
 
 	assert(!solve({{200}, {200}, {}, 600}, n));
 	printf("impossible level: gave up after %d attempts\n", n);
+
+	// a winding corridor, gaps 70 high
+	std::vector<Wall> walls;
+	float middle[] = {150, 210, 230, 140, 70, 90, 200, 160, 60, 150};
+	for (int i = 0; i < 10; i++) walls.push_back({300 + i * 250, 340 + i * 250, middle[i] - 35, middle[i] + 35});
+	for (auto [mode, name] : {std::pair{Mode::Ship, "ship"}, {Mode::Wave, "wave"}, {Mode::Ufo, "ufo"}}) {
+		assert(solve(flight(mode, walls, 2900), n));
+		printf("%s corridor: %d attempts\n", name, n);
+	}
+
+	// cube, ship, cube
+	Level mixed = flight(Mode::Ship, {{600, 640, 180, 250}, {900, 940, 50, 120}}, 1800);
+	mixed.flyFrom = 400;
+	mixed.flyTo = 1200;
+	mixed.spikes = {200, 1500};
+	assert(solve(mixed, n));
+	printf("cube and ship: %d attempts\n", n);
+
+	// a wall with no gap in flight
+	assert(!solve(flight(Mode::Ship, {{400, 420, 200, 100}}, 800), n));
+	printf("impossible flight: not solved in %d attempts\n", n);
 	puts("OK");
 }

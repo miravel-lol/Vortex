@@ -28,7 +28,8 @@
 using namespace geode::prelude;
 
 namespace {
-	constexpr int HEIGHTS[] = {480, 720, 1080};
+	constexpr int HEIGHTS[] = {480, 720, 1080, 1440, 2160};
+	constexpr int SIZES = 5;
 	constexpr float TAIL_COMPLETE = 1.5f;  // seconds kept after the end of the level
 	constexpr float TAIL_DEATH = 0.7f;     // must end before the game restarts by itself
 
@@ -198,7 +199,10 @@ namespace {
 			AMediaFormat_setInt32(format, "width", width);
 			AMediaFormat_setInt32(format, "height", height);
 			AMediaFormat_setInt32(format, "color-format", COLOR_NV12);
-			AMediaFormat_setInt32(format, "bitrate", width * height * fps / (attempt < 2 ? 4 : 6));
+			// 35 and 60 Mbps are plenty for 2K and 4K
+			int most = height > 1440 ? 60'000'000 : height > 1080 ? 35'000'000 : 50'000'000;
+			int bitrate = std::min(width * height * fps / 4, most);
+			AMediaFormat_setInt32(format, "bitrate", attempt < 2 ? bitrate : bitrate / 3 * 2);
 			AMediaFormat_setInt32(format, "frame-rate", fps);
 			AMediaFormat_setInt32(format, "i-frame-interval", 1);
 			// BT.709, limited range
@@ -207,7 +211,8 @@ namespace {
 			AMediaFormat_setInt32(format, "color-transfer", 3);
 			if (attempt == 0) {
 				AMediaFormat_setInt32(format, "profile", 8);     // High
-				AMediaFormat_setInt32(format, "level", 0x2000);  // 4.2, up to 1080p60
+				// level 4.2 goes up to 1080p60, level 5.2 up to 4K60
+				AMediaFormat_setInt32(format, "level", height > 1080 ? 0x10000 : 0x2000);
 			}
 			if (auto codec = makeEncoder("video/avc", format)) return codec;
 		}
@@ -431,7 +436,11 @@ namespace {
 		s->path = path.string();
 
 		s->video.codec = makeVideoEncoder(s->width, s->height, s->fps);
-		if (!s->video.codec) return "The phone could not start the video encoder";
+		if (!s->video.codec) {
+			return s->height > 1080
+				? fmt::format("This phone cannot encode {}p at {} FPS. Try 30 FPS or a smaller size", s->height, s->fps)
+				: std::string("The phone could not start the video encoder");
+		}
 		s->nv12.resize(static_cast<size_t>(s->width) * s->height * 3 / 2);
 
 		std::string warning;
@@ -460,7 +469,8 @@ namespace {
 		auto size = CCDirector::get()->getWinSize();
 		GLint limit = 0;
 		glGetIntegerv(GL_MAX_TEXTURE_SIZE, &limit);
-		if (s->width * s->scale > limit) s->scale = 1;
+		// 2K and 4K are sharp enough as they are, twice as large would take too long
+		if (s->height > 1080 || s->width * s->scale > limit) s->scale = 1;
 		float factor = CCDirector::get()->getContentScaleFactor();
 		s->texture = CCRenderTexture::create(
 			static_cast<int>(std::ceil(s->width * s->scale / factor)),
@@ -552,12 +562,12 @@ namespace renderer {
 
 	int height() {
 		int i = Mod::get()->getSavedValue<int>("video-height", 1);
-		return HEIGHTS[i >= 0 && i < 3 ? i : 1];
+		return HEIGHTS[i >= 0 && i < SIZES ? i : 1];
 	}
 
 	void cycleHeight() {
 		int i = Mod::get()->getSavedValue<int>("video-height", 1);
-		Mod::get()->setSavedValue<int>("video-height", (i + 1) % 3);
+		Mod::get()->setSavedValue<int>("video-height", (i + 1) % SIZES);
 	}
 
 	int fps() {

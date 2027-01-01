@@ -44,8 +44,6 @@ namespace macro {
 
 	void onLevelComplete();
 
-	// replaces the macro with presses (step, steps held) and plays it from the next attempt
+	// replaces the macro with presses (step, steps held)
 	void loadPresses(std::vector<std::pair<int, int>> const& presses);
-	// the current attempt started from the beginning, so the macro is in use
-	bool isLive();
 }
