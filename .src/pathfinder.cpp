@@ -4,12 +4,15 @@
 
 #include <algorithm>
 #include <cmath>
+#include <deque>
+#include <memory>
 #include <utility>
 #include <vector>
 
 #include "macro.hpp"
 #include "pathfinder.hpp"
 #include "search.hpp"
+#include "state.hpp"
 
 using namespace geode::prelude;
 
@@ -26,13 +29,36 @@ namespace {
 	float s_best = 0.f;
 	bool s_canResume = false;   // stopped by the player while still in the level
 	pathfinder::Search s_search;
+
+	// checkpoints: attempts start near the place that is being solved, and are checked from 0
+	struct Mark {
+		int step;
+		std::unique_ptr<vortex::PlayerState> player1;
+		std::unique_ptr<vortex::PlayerState> player2;
+	};
+	pathfinder::Checkpoints s_plan;
+	std::deque<Mark> s_marks;   // in the order of the game's own checkpoints
+	int s_from = 0;             // the step this attempt started at
+	int s_upSteps = 0;          // steps the button has been up
+	bool s_storing = false;
+	bool s_tainted = false;     // test mode stays on until the level restarts
 	Ref<CCLabelBMFont> s_label;
+
+	// all checkpoints of the search go
+	void dropMarks(PlayLayer* play) {
+		play->removeAllCheckpoints();
+		s_marks.clear();
+		s_plan.clear();
+		play->m_isPracticeMode = false;
+	}
 
 	void finish() {
 		s_running = false;
 		s_restart = false;
 		if (auto play = PlayLayer::get()) {
-			play->m_isTestMode = s_testModeBefore;
+			// what is left of this attempt must not count: test mode ends with the next restart
+			s_tainted = true;
+			dropMarks(play);
 			if (s_held) play->handleButton(false, 1, true);
 		}
 		s_held = false;
@@ -96,6 +122,82 @@ namespace {
 		return saved;
 	}
 
+	// an attempt is over: at this step, at a dead end or not. False when there is nothing left.
+	bool attemptOver(int step, bool hopeless, float percent) {
+		s_best = std::max(s_best, percent);
+		// checked from 0, it went another way: the checkpoints before were not exact
+		if (s_search.diverged() >= 0) {
+			s_plan.ban(s_search.diverged());
+			s_search.forget(s_search.diverged());
+			return true;
+		}
+		bool more = hopeless ? s_search.gaveUp() : s_search.died(step);
+		s_plan.finished(s_from == 0, percent);
+		if (more) return true;
+		// make sure that it is not the checkpoints' fault: once more, from 0 only
+		if (s_plan.off()) return false;
+		s_plan.turnOff();
+		s_search = pathfinder::Search();
+		return true;
+	}
+
+	// between two frames: keeps a checkpoint if the button is up and it is time for one
+	void keepMark(PlayLayer* play) {
+		if (!play->m_player1 || !play->m_player2 || play->m_player1->m_isDead || play->m_hasCompletedLevel) return;
+		if (s_held || s_upSteps < 2) return;
+		int step = currentStep(play);
+		if (!s_plan.wants(step)) return;
+		auto checkpoint = play->createCheckpoint();
+		if (!checkpoint) return;
+
+		s_storing = true;
+		play->storeCheckpoint(checkpoint);
+		s_storing = false;
+		Mark mark{step, std::make_unique<vortex::PlayerState>(), std::make_unique<vortex::PlayerState>()};
+		vortex::saveState(*mark.player1, play->m_player1);
+		vortex::saveState(*mark.player2, play->m_player2);
+		s_marks.push_back(std::move(mark));
+		if (s_plan.add(step)) {
+			play->removeCheckpoint(true);
+			s_marks.pop_front();
+		}
+	}
+
+	// restarts the level for the next attempt, from a checkpoint when that is possible
+	void restartAttempt(PlayLayer* play) {
+		if (!s_plan.full()) {
+			for (int n = s_plan.discard(s_search.changed()); n > 0 && !s_marks.empty(); n--) {
+				play->removeCheckpoint(false);
+				s_marks.pop_back();
+			}
+		}
+		// the game's list has to be the same as ours
+		auto count = play->m_checkpointArray ? static_cast<size_t>(play->m_checkpointArray->count()) : 0;
+		bool resume = !s_plan.full() && !s_marks.empty() && count == s_marks.size();
+		if (!resume) dropMarks(play);
+		play->m_isPracticeMode = resume;
+
+		s_resetting = true;
+		play->resetLevel();
+		s_resetting = false;
+
+		s_from = 0;
+		if (resume) {
+			auto const& mark = s_marks.back();
+			vortex::loadState(play->m_player1, *mark.player1);
+			vortex::loadState(play->m_player2, *mark.player2);
+			s_from = currentStep(play);
+			if (std::abs(s_from - mark.step) > 2) {
+				// checkpoints do not work here
+				s_plan.turnOff();
+				restartAttempt(play);
+				return;
+			}
+		}
+		s_search.begin(s_from);
+		s_upSteps = 2;
+	}
+
 	void gaveUpNotice() {
 		int best = static_cast<int>(s_best);
 		finish();
@@ -122,7 +224,9 @@ namespace pathfinder {
 			s_search = Search();
 			s_attempts = 0;
 			s_best = 0.f;
+			s_plan = pathfinder::Checkpoints();
 		}
+		s_plan.askFull();
 		s_canResume = false;
 		s_dead = false;
 		s_hopeless = false;
@@ -132,7 +236,8 @@ namespace pathfinder {
 		macro::setPlaying(false);
 		s_running = true;
 		s_restart = true;
-		s_testModeBefore = play->m_isTestMode;
+		if (!s_tainted) s_testModeBefore = play->m_isTestMode;
+		s_tainted = false;
 		// test mode: the game does not save progress from these attempts
 		play->m_isTestMode = true;
 		return "Close the menu to start searching";
@@ -153,6 +258,13 @@ namespace pathfinder {
 	}
 
 	void onLevelComplete() {
+		// passed from a checkpoint: it counts only after it works from 0
+		if (s_from > 0) {
+			s_plan.askFull();
+			s_dead = true;
+			s_restart = true;
+			return;
+		}
 		// first stop pressing, then what was pressed in this attempt is the macro
 		finish();
 		auto saved = keepPath(true);
@@ -169,7 +281,9 @@ class $modify(PathfinderLayer, PlayLayer) {
 		s_restart = false;
 		s_canResume = false;
 		s_hopeless = false;
+		s_tainted = false;
 		s_label = nullptr;
+		s_marks.clear();
 		return PlayLayer::init(level, dontCreateObjects);
 	}
 
@@ -187,8 +301,7 @@ class $modify(PathfinderLayer, PlayLayer) {
 		if (!m_player1 || !m_player1->m_isDead) return;
 
 		s_dead = true;
-		s_best = std::max(s_best, this->getCurrentPercent());
-		if (s_search.died(currentStep(this))) {
+		if (attemptOver(currentStep(this), false, this->getCurrentPercent())) {
 			s_restart = true;
 		} else {
 			gaveUpNotice();
@@ -202,11 +315,23 @@ class $modify(PathfinderLayer, PlayLayer) {
 
 	// a restart by the player: the search starts its attempt over
 	void resetLevel() {
+		if (s_tainted && !s_running) {
+			// a StartPos chosen since then keeps test mode on
+			m_isTestMode = s_testModeBefore || m_startPosObject;
+			s_tainted = false;
+		}
 		PlayLayer::resetLevel();
 		if (s_running && !s_resetting) {
 			s_dead = true;
 			s_restart = true;
+			s_plan.askFull();
 		}
+	}
+
+	// the game must not add checkpoints of its own among those of the search
+	void storeCheckpoint(CheckpointObject* checkpoint) {
+		if (s_running && !s_storing) return;
+		PlayLayer::storeCheckpoint(checkpoint);
 	}
 
 	// the search restarts the level itself
@@ -227,13 +352,13 @@ class $modify(PathfinderLayer, PlayLayer) {
 			m_uiLayer->addChild(s_label, 100);
 		}
 		if (s_label) {
-			s_label->setString(fmt::format("Pathfinder {}. Stop it in the menu", pathfinder::status()).c_str());
+			char const* how = s_from > 0 ? "from a checkpoint" : "from 0%";
+			s_label->setString(fmt::format("Pathfinder {}, {}. Stop it in the menu", pathfinder::status(), how).c_str());
 		}
 
 		if (s_hopeless && !m_isPaused) {
 			s_hopeless = false;
-			s_best = std::max(s_best, this->getCurrentPercent());
-			if (!s_search.gaveUp()) {
+			if (!attemptOver(0, true, this->getCurrentPercent())) {
 				gaveUpNotice();
 				this->resetLevel();
 				return;
@@ -241,21 +366,21 @@ class $modify(PathfinderLayer, PlayLayer) {
 			s_restart = true;
 		}
 
-		if (!s_restart || m_isPaused) return;
+		if (!s_restart) {
+			if (!s_dead && !m_isPaused) keepMark(this);
+			return;
+		}
+		if (m_isPaused) return;
 		s_restart = false;
 		s_attempts++;
-		s_search.begin();
-
-		s_resetting = true;
-		this->resetLevel();
-		s_resetting = false;
+		restartAttempt(this);
 		// nothing from the old attempt may act in the new one
 		m_queuedButtons.clear();
 		press(this, false);
 		s_dead = false;
 
 		// a StartPos makes the attempt begin in the middle, where a macro cannot start
-		if (currentStep(this) > 1) {
+		if (s_from == 0 && currentStep(this) > 1) {
 			finish();
 			Notification::create("Pathfinder needs a start from 0%", NotificationIcon::Warning)->show();
 		}
@@ -280,6 +405,7 @@ class $modify(PathfinderBaseLayer, GJBaseGameLayer) {
 			// 40 minutes at most
 			if (step >= 0 && step < 600000) {
 				auto action = s_search.step(step, look(m_player1));
+				s_upSteps = action == pathfinder::Action::Up ? s_upSteps + 1 : 0;
 				if (action == pathfinder::Action::GiveUp) {
 					s_dead = true;
 					s_hopeless = true;

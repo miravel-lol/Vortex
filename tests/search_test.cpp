@@ -20,12 +20,21 @@ struct Level {
 };
 
 // returns the step of death, level.end on success, or -1 - step when given up
-static int run(pathfinder::Search& search, Level const& level) {
+// the game's state, what a checkpoint keeps
+struct Game {
 	int air = 0;
 	float y = 150.f, vy = 0.f;
 	bool wasHeld = false, used = false;
-	search.begin();
-	for (int step = 0; step < level.end; step++) {
+};
+
+// plays from step `from`; `saved` is called before every step
+template <class Save>
+static int play(pathfinder::Search& search, Level const& level, Game game, int from, Save saved, int& steps) {
+	auto& [air, y, vy, wasHeld, used] = game;
+	search.begin(from);
+	for (int step = from; step < level.end; step++) {
+		saved(step, game);
+		steps++;
 		bool flying = step >= level.flyFrom && step < level.flyTo;
 		bool orb = false;
 		for (int o : level.orbs) orb = orb || (step >= o && step < o + 20);
@@ -75,15 +84,73 @@ static int run(pathfinder::Search& search, Level const& level) {
 	return level.end;
 }
 
+
+
+static int run(pathfinder::Search& search, Level const& level) {
+	int steps = 0;
+	return play(search, level, Game{}, 0, [](int, Game const&) {}, steps);
+}
+
 static bool solve(Level const& level, int& attempts) {
 	pathfinder::Search search;
 	for (attempts = 1; attempts < 100000; attempts++) {
 		int result = run(search, level);
-		if (result == level.end) {
-			// what was pressed must pass the level again
-			return true;
-		}
+		if (result == level.end) return true;
 		if (!(result < 0 ? search.gaveUp() : search.died(result))) return false;
+	}
+	return false;
+}
+
+// the same with checkpoints, as the mod does it; `error` spoils every restore
+static bool solveFast(Level const& level, int error, int& attempts, int& steps) {
+	pathfinder::Search search;
+	pathfinder::Checkpoints marks;
+	std::vector<Game> games;
+	steps = 0;
+	for (attempts = 1; attempts < 100000; attempts++) {
+		Game game;
+		int from = 0;
+		if (!marks.full()) {
+			for (int n = marks.discard(search.changed()); n > 0; n--) games.pop_back();
+			from = marks.last();
+		}
+		if (from == 0) {
+			marks.clear();
+			games.clear();
+		} else {
+			game = games.back();
+			if (game.air > 0) game.air = std::max(1, game.air - error);
+			game.y += static_cast<float>(error);
+		}
+		bool wasHeld = false;
+		int result = play(search, level, game, from, [&](int step, Game const& g) {
+			if (!wasHeld && !g.wasHeld && marks.wants(step)) {
+				if (marks.add(step)) games.erase(games.begin());
+				games.push_back(g);
+			}
+			wasHeld = g.wasHeld;
+		}, steps);
+
+		int reached = result < 0 ? -1 - result : result;
+		if (search.diverged() >= 0 && result != level.end) {
+			marks.ban(search.diverged());
+			games.clear();
+			search.forget(search.diverged());
+			continue;
+		}
+		if (result == level.end) {
+			if (from == 0) return true;
+			marks.askFull();
+			continue;
+		}
+		bool more = result < 0 ? search.gaveUp() : search.died(result);
+		marks.finished(from == 0, 100.f * reached / level.end);
+		if (!more) {
+			if (marks.off()) return false;
+			marks.turnOff();
+			games.clear();
+			search = pathfinder::Search();
+		}
 	}
 	return false;
 }
@@ -158,6 +225,24 @@ int main() {
 	mixed.spikes = {200, 1500};
 	assert(solve(mixed, n));
 	printf("cube and ship: %d attempts\n", n);
+
+	// checkpoints: the same answers with far fewer steps played, and with restores that are off
+	Level cube = longLevel;
+	Level ship = flight(Mode::Ship, walls, 2900);
+	for (auto [level, name] : {std::pair{cube, "60 spikes"}, {ship, "ship"}, {mixed, "cube and ship"}}) {
+		pathfinder::Search plain;
+		int whole = 0, tries = 1;
+		for (; tries < 100000; tries++) {
+			int result = play(plain, level, Game{}, 0, [](int, Game const&) {}, whole);
+			if (result == level.end) break;
+			result < 0 ? plain.gaveUp() : plain.died(result);
+		}
+		for (int error : {0, 7}) {
+			int steps = 0;
+			assert(solveFast(level, error, n, steps));
+			printf("%s, restore off by %d: %d attempts, %d steps (without checkpoints %d)\n", name, error, n, steps, whole);
+		}
+	}
 
 	// a wall with no gap in flight
 	assert(!solve(flight(Mode::Ship, {{400, 420, 200, 100}}, 800), n));

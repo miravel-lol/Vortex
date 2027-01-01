@@ -397,7 +397,7 @@ class $modify(FeaturesPlayLayer, PlayLayer) {
 
 	void offerStart() {
 		auto f = m_fields.self();
-		if (!option("opt-smart-start") || m_isPracticeMode) return;
+		if (!option("opt-smart-start") || m_isPracticeMode || pathfinder::isRunning()) return;
 		// the newest saved place that is at least a second before the death
 		for (auto it = f->safe.rbegin(); it != f->safe.rend(); ++it) {
 			if (f->attemptClock - it->second.first < 1.f) continue;
@@ -453,6 +453,7 @@ class $modify(FeaturesPlayLayer, PlayLayer) {
 
 	void rememberSafePlace(float dt) {
 		auto f = m_fields.self();
+		if (pathfinder::isRunning()) return;
 		f->safeClock += dt;
 		if (!option("opt-smart-start") || m_isPracticeMode || f->safeClock < 0.5f) return;
 		f->safeClock = 0.f;
@@ -467,6 +468,8 @@ class $modify(FeaturesPlayLayer, PlayLayer) {
 
 	void autoCheckpoint(float dt) {
 		auto f = m_fields.self();
+		// the search keeps checkpoints of its own
+		if (pathfinder::isRunning()) return;
 		float delay = features::autoCheckpointDelay();
 		if (!m_isPracticeMode || delay <= 0.f) {
 			f->pending = nullptr;

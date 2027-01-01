@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstdint>
 #include <initializer_list>
@@ -50,12 +51,43 @@ namespace pathfinder {
 		static constexpr int TAP = 2;
 		static constexpr int LEVELS = 3;    // flight is searched coarsely first, then finer
 
-		// a new attempt starts at step 0
-		void begin() {
-			m_trace.clear();
-			m_played.clear();
+		// A new attempt starts at step 0, or at a checkpoint no later than changed(), with the
+		// button up. From step 0 it is compared with what was seen before.
+		void begin(int from = 0) {
+			from = std::clamp(from, 0, static_cast<int>(m_trace.size()));
+			m_expected.clear();
+			if (from == 0) {
+				int same = std::min<int>(m_changed, static_cast<int>(m_trace.size()));
+				m_expected.assign(m_trace.begin(), m_trace.begin() + std::max(same, 0));
+			}
+			m_trace.resize(from);
+			while (!m_played.empty() && m_played.back().at >= from) m_played.pop_back();
+			if (!m_played.empty()) m_played.back().hold = std::min(m_played.back().hold, from - m_played.back().at);
+			if (from == 0) m_played.clear();
 			m_down = false;
 			m_cursor = 0;
+			m_diverged = -1;
+		}
+
+		// the first step where the next attempt presses something else than the last one
+		int changed() const { return m_changed; }
+
+		// the step where this attempt, played from 0, left the way seen from checkpoints
+		int diverged() const { return m_diverged; }
+
+		// what was learned from this step on was wrong: checkpoints did not restore the game exactly
+		void forget(int step) {
+			while (!m_nodes.empty()) {
+				auto const& node = m_nodes.back();
+				int at = node.flight ? node.at : node.list[node.next].at;
+				if (at < step) break;
+				m_nodes.pop_back();
+			}
+			m_known.clear();
+			m_dead.clear();
+			m_best.clear();
+			m_bestStep = 0;
+			m_changed = 0;
 		}
 
 		// what the button does during this step
@@ -66,6 +98,10 @@ namespace pathfinder {
 				m_trace.push_back(m_trace.empty() ? sample : m_trace.back());
 			}
 			if (static_cast<int>(m_trace.size()) == step) m_trace.push_back(sample);
+			if (m_diverged < 0 && step < static_cast<int>(m_expected.size())) {
+				auto const& before = m_expected[step];
+				if (std::abs(before.x - sample.x) > 1.f || std::abs(before.y - sample.y) > 1.f) m_diverged = step;
+			}
 
 			bool down = false;
 			for (auto const& node : m_nodes) {
@@ -107,6 +143,7 @@ namespace pathfinder {
 		// the attempt died at this step; false when there is nothing left to try
 		bool died(int step) {
 			this->keep(step);
+			m_changed = INT_MAX;
 			// slots that were never reached
 			while (!m_nodes.empty() && m_nodes.back().flight && m_nodes.back().at > step) m_nodes.pop_back();
 
@@ -117,7 +154,10 @@ namespace pathfinder {
 				node.list = this->candidates(step);
 				node.death = step;
 				m_nodes.push_back(std::move(node));
-				if (this->settle(m_nodes.back())) return true;
+				if (this->settle(m_nodes.back())) {
+					this->touch(m_nodes.back());
+					return true;
+				}
 				m_nodes.pop_back();
 				return this->advance(EXHAUSTED) || this->refine();
 			}
@@ -127,6 +167,7 @@ namespace pathfinder {
 		// the attempt reached a state that is known to lead nowhere
 		bool gaveUp() {
 			this->keep(static_cast<int>(m_trace.size()));
+			m_changed = INT_MAX;
 			return this->advance(EXHAUSTED) || this->refine();
 		}
 
@@ -162,6 +203,11 @@ namespace pathfinder {
 				hash *= 1099511628211ull;
 			}
 			return hash;
+		}
+
+		void touch(Node const& node) {
+			if (node.flight) m_changed = std::min(m_changed, node.at);
+			else if (node.next < node.list.size()) m_changed = std::min(m_changed, node.list[node.next].at);
 		}
 
 		void keep(int step) {
@@ -233,6 +279,7 @@ namespace pathfinder {
 		bool advance(int reach) {
 			while (!m_nodes.empty()) {
 				auto& node = m_nodes.back();
+				this->touch(node);
 				if (node.flight) {
 					if (!node.flipped) {
 						node.flipped = true;
@@ -243,7 +290,10 @@ namespace pathfinder {
 				} else {
 					this->remember(node, reach);
 					node.next++;
-					if (this->settle(node)) return true;
+					if (this->settle(node)) {
+						this->touch(node);
+						return true;
+					}
 				}
 				m_nodes.pop_back();
 				// everything after the choice before has been tried
@@ -256,6 +306,7 @@ namespace pathfinder {
 		bool refine() {
 			if (!m_usedFlight || m_level + 1 >= LEVELS) return false;
 			m_level++;
+			m_changed = 0;
 			m_nodes.clear();
 			m_known.clear();
 			m_dead.clear();
@@ -306,6 +357,9 @@ namespace pathfinder {
 		std::vector<Node> m_nodes;
 		std::vector<Sample> m_trace;  // of this attempt, indexed by physics step
 		std::vector<Press> m_played;
+		std::vector<Sample> m_expected;
+		int m_changed = 0;
+		int m_diverged = -1;
 		std::vector<Press> m_best;
 		int m_bestStep = 0;
 		bool m_down = false;
@@ -314,5 +368,90 @@ namespace pathfinder {
 		std::unordered_set<std::uint64_t> m_dead;        // states in flight
 		int m_level = 0;
 		bool m_usedFlight = false;
+	};
+
+	// Where attempts may start from, and when one has to be played from 0 to check them.
+	// The game states themselves are kept by the caller, in the same order.
+	class Checkpoints {
+	public:
+		static constexpr int SPACING = 120;  // steps between two checkpoints
+		static constexpr int SETTLE = 24;    // an attempt starts this long before what changes
+		static constexpr int AROUND = 480;   // no checkpoints this close to a bad one
+		static constexpr int STALL = 300;    // attempts without progress before a check
+		static constexpr int MOST = 24;      // kept at once
+		static constexpr float CHECK = 10.f; // percent of new ground between two checks
+
+		bool wants(int step) const {
+			if (this->off()) return false;
+			if (step < (m_steps.empty() ? SPACING * 2 : m_steps.back() + SPACING)) return false;
+			for (int bad : m_bad) {
+				if (std::abs(step - bad) < AROUND) return false;
+			}
+			return true;
+		}
+
+		// true when the oldest one has to go
+		bool add(int step) {
+			m_steps.push_back(step);
+			if (static_cast<int>(m_steps.size()) <= MOST) return false;
+			m_steps.erase(m_steps.begin());
+			return true;
+		}
+
+		// how many of the latest ones are too late for an attempt that differs from this step
+		int discard(int changed) {
+			int count = 0;
+			while (!m_steps.empty() && m_steps.back() > changed - SETTLE) {
+				m_steps.pop_back();
+				count++;
+			}
+			return count;
+		}
+
+		int last() const { return m_steps.empty() ? 0 : m_steps.back(); }
+		int size() const { return static_cast<int>(m_steps.size()); }
+		void clear() { m_steps.clear(); }
+
+		// the next attempt has to start at step 0
+		bool full() const { return m_full || this->off(); }
+		void askFull() { m_full = true; }
+
+		void finished(bool wasFull, float percent) {
+			if (wasFull) {
+				m_checked = std::max(m_checked, percent);
+				m_full = false;
+			}
+			if (percent > m_best) {
+				m_best = percent;
+				m_stall = 0;
+			} else if (++m_stall >= STALL) {
+				m_stall = 0;
+				m_full = true;
+			}
+			if (percent > m_checked + CHECK) m_full = true;
+		}
+
+		// an attempt from 0 went another way from this step on
+		void ban(int step) {
+			m_bad.push_back(step);
+			m_steps.clear();
+			m_full = true;
+		}
+
+		// a level with many such places is searched from 0 only
+		bool off() const { return m_off || m_bad.size() >= 5; }
+		void turnOff() {
+			m_off = true;
+			m_steps.clear();
+		}
+
+	private:
+		std::vector<int> m_steps;
+		std::vector<int> m_bad;
+		bool m_full = true;
+		bool m_off = false;
+		float m_best = 0.f;
+		float m_checked = 0.f;
+		int m_stall = 0;
 	};
 }
