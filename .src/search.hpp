@@ -230,11 +230,16 @@ namespace pathfinder {
 			if (step > m_closeTo) m_close = 0;
 		}
 
-		// stuck in flight: goes back a little and searches that stretch with shorter slots
+		// Stuck in flight: goes back a little and searches that stretch again, more closely each
+		// time. First a wave may click to keep its height, then the slots get shorter.
 		void lookCloser() {
-			if (m_stall < STUCK || m_close + 1 >= LEVELS) return;
+			// where holding steady has failed before, it is given less time
+			int patience = m_close == 0 && m_tight >= 2 ? STUCK / 4 : STUCK;
+			if (m_stall < patience || m_close >= LEVELS) return;
+			if (m_close == 0) m_tight++;
 			m_stall = 0;
-			m_close++;
+			bool wave = !m_trace.empty() && m_trace.back().mode == Mode::Wave;
+			m_close = m_close == 0 && !wave ? 2 : m_close + 1;
 			m_closeFrom = std::max(0, m_bestStep - CLOSER * m_close);
 			m_closeTo = m_bestStep + CLOSER;
 			while (!m_nodes.empty()) {
@@ -263,8 +268,8 @@ namespace pathfinder {
 			node.at = step;
 			node.mode = s.mode;
 			// finer where the search got stuck, if anywhere
-			int level = m_level;
-			if (step >= m_closeFrom && step < m_closeTo) level = std::min(LEVELS - 1, level + m_close);
+			bool close = m_close > 0 && step >= m_closeFrom && step < m_closeTo;
+			int level = close ? std::min(LEVELS - 1, m_level + m_close - 1) : m_level;
 			bool wave = s.mode == Mode::Wave;
 			int length = wave ? 10 : s.mode == Mode::Ship ? 20 : 24;
 			node.length = std::max(length >> level, 2);
@@ -285,6 +290,16 @@ namespace pathfinder {
 			bool wantUp = wave && s.slide != 0 ? s.slide > 0 : s.y + moved * 60.f < node.target;
 			if (s.mode == Mode::Swing) node.choice = upside != wantUp;
 			else node.choice = upside ? !wantUp : wantUp;
+
+			// A wave first goes on as it is, held or released, and turns only when it would die.
+			// Keeping the height takes many clicks: that is for where it got stuck.
+			if (wave && !close && s.slide == 0) {
+				for (auto it = m_nodes.rbegin(); it != m_nodes.rend(); ++it) {
+					if (!it->flight) continue;
+					if (it->mode == Mode::Wave && it->at + it->length >= step - 1) node.choice = it->choice;
+					break;
+				}
+			}
 
 			// where a wave goes next depends on the button only, not on how it moved before
 			float height = (wave ? 3.f : 6.f) / (1 << level);
@@ -408,7 +423,8 @@ namespace pathfinder {
 		std::unordered_set<std::uint64_t> m_dead;        // states in flight
 		int m_level = 0;
 		int m_stall = 0;  // attempts since the best one
-		int m_close = 0;  // how much finer than usual between the two steps below
+		int m_close = 0;  // how closely the stretch between the two steps below is searched
+		int m_tight = 0;  // how many places needed that
 		int m_closeFrom = 0;
 		int m_closeTo = 0;
 		bool m_usedFlight = false;
