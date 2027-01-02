@@ -93,6 +93,9 @@ namespace {
 			if (modes[i]) s.flags |= 1 << i;
 		}
 
+		// a wave sliding on a D block is not in the same state as one flying past it
+		if (player->m_isDart && player->m_stateDartSlide > 0) s.flags |= 1 << 9;
+
 		if (player->m_isShip) s.mode = Mode::Ship;
 		else if (player->m_isDart) s.mode = Mode::Wave;
 		else if (player->m_isBird) s.mode = Mode::Ufo;

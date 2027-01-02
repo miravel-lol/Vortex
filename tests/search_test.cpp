@@ -10,7 +10,8 @@ using pathfinder::Mode;
 
 // A toy game. Cube: a jump lasts 100 steps, holding jumps again on landing, and an orb gives
 // one more jump to a new press. Ship, wave and UFO fly between floor 0 and ceiling 300.
-struct Wall { int from, to; float low, high; };  // the gap a flying player must be in
+// the gap a flying player must be in; along a D block the wave slides instead of dying
+struct Wall { int from, to; float low, high; bool dBlock = false; };
 struct Level {
 	std::vector<int> spikes, ceilings, orbs;  // an orb covers 20 steps
 	int end = 500;
@@ -24,13 +25,13 @@ struct Level {
 struct Game {
 	int air = 0;
 	float y = 150.f, vy = 0.f;
-	bool wasHeld = false, used = false;
+	bool wasHeld = false, used = false, sliding = false;
 };
 
 // plays from step `from`; `saved` is called before every step
 template <class Save>
 static int play(pathfinder::Search& search, Level const& level, Game game, int from, Save saved, int& steps) {
-	auto& [air, y, vy, wasHeld, used] = game;
+	auto& [air, y, vy, wasHeld, used, sliding] = game;
 	search.begin(from);
 	for (int step = from; step < level.end; step++) {
 		saved(step, game);
@@ -45,6 +46,7 @@ static int play(pathfinder::Search& search, Level const& level, Game game, int f
 			s.mode = level.mode;
 			s.y = y;
 			s.velocity = vy;
+			if (sliding) s.flags |= 1 << 9;
 		} else {
 			s.y = static_cast<float>(air ? 100 - (air - 50) * (air - 50) / 25 : 0);
 			s.velocity = static_cast<float>(air ? air - 50 : 0);
@@ -68,8 +70,12 @@ static int play(pathfinder::Search& search, Level const& level, Game game, int f
 			y += vy;
 			if (y < 0.f) { y = 0.f; vy = 0.f; }
 			if (y > 300.f) { y = 300.f; vy = 0.f; }
+			sliding = false;
 			for (auto const& w : level.walls) {
-				if (step >= w.from && step < w.to && (y < w.low || y > w.high)) return step;
+				if (step < w.from || step >= w.to || (y >= w.low && y <= w.high)) continue;
+				if (!w.dBlock) return step;
+				y = std::clamp(y, w.low, w.high);
+				sliding = true;
 			}
 			continue;
 		}
@@ -217,6 +223,12 @@ int main() {
 		assert(solve(flight(mode, walls, 2900), n));
 		printf("%s corridor: %d attempts\n", name, n);
 	}
+
+	// gaps 12 high: the wave has to look closer where it gets stuck
+	std::vector<Wall> narrow;
+	for (int i = 0; i < 10; i++) narrow.push_back({300 + i * 250, 360 + i * 250, middle[i] - 6, middle[i] + 6});
+	assert(solve(flight(Mode::Wave, narrow, 2900), n));
+	printf("narrow wave: %d attempts\n", n);
 
 	// cube, ship, cube
 	Level mixed = flight(Mode::Ship, {{600, 640, 180, 250}, {900, 940, 50, 120}}, 1800);

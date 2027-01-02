@@ -50,6 +50,8 @@ namespace pathfinder {
 		static constexpr int MARGIN = 4;    // smaller gains are not progress
 		static constexpr int TAP = 2;
 		static constexpr int LEVELS = 3;    // flight is searched coarsely first, then finer
+		static constexpr int STUCK = 400;   // attempts without progress before looking closer
+		static constexpr int CLOSER = 360;  // steps before the hard place that are searched finer
 
 		// A new attempt starts at step 0, or at a checkpoint no later than changed(), with the
 		// button up. From step 0 it is compared with what was seen before.
@@ -87,6 +89,7 @@ namespace pathfinder {
 			m_dead.clear();
 			m_best.clear();
 			m_bestStep = 0;
+			m_stall = 0;
 			m_changed = 0;
 		}
 
@@ -161,14 +164,18 @@ namespace pathfinder {
 				m_nodes.pop_back();
 				return this->advance(EXHAUSTED) || this->refine();
 			}
-			return this->advance(step) || this->refine();
+			bool more = this->advance(step) || this->refine();
+			if (more && flying) this->lookCloser();
+			return more;
 		}
 
 		// the attempt reached a state that is known to lead nowhere
 		bool gaveUp() {
 			this->keep(static_cast<int>(m_trace.size()));
 			m_changed = INT_MAX;
-			return this->advance(EXHAUSTED) || this->refine();
+			bool more = this->advance(EXHAUSTED) || this->refine();
+			if (more) this->lookCloser();
+			return more;
 		}
 
 	private:
@@ -211,9 +218,33 @@ namespace pathfinder {
 		}
 
 		void keep(int step) {
-			if (step <= m_bestStep) return;
+			if (step <= m_bestStep) {
+				m_stall++;
+				return;
+			}
 			m_bestStep = step;
 			m_best = m_played;
+			m_stall = 0;
+			// past the hard place: the next one starts coarse again
+			if (step > m_closeTo) m_close = 0;
+		}
+
+		// stuck in flight: goes back a little and searches that stretch with shorter slots
+		void lookCloser() {
+			if (m_stall < STUCK || m_close + 1 >= LEVELS) return;
+			m_stall = 0;
+			m_close++;
+			m_closeFrom = std::max(0, m_bestStep - CLOSER * m_close);
+			m_closeTo = m_bestStep + CLOSER;
+			while (!m_nodes.empty()) {
+				auto const& node = m_nodes.back();
+				int at = node.flight ? node.at : node.list[node.next].at;
+				if (at < m_closeFrom) break;
+				m_nodes.pop_back();
+			}
+			m_known.clear();
+			m_dead.clear();
+			m_changed = std::min(m_changed, m_closeFrom);
 		}
 
 		// slots are in the order of time, so the one in use only moves forward
@@ -230,8 +261,12 @@ namespace pathfinder {
 			node.flight = true;
 			node.at = step;
 			node.mode = s.mode;
-			int length = s.mode == Mode::Wave ? 10 : s.mode == Mode::Ship ? 20 : 24;
-			node.length = std::max(length >> m_level, 3);
+			// finer where the search got stuck, if anywhere
+			int level = m_level;
+			if (step >= m_closeFrom && step < m_closeTo) level = std::min(LEVELS - 1, level + m_close);
+			bool wave = s.mode == Mode::Wave;
+			int length = wave ? 10 : s.mode == Mode::Ship ? 20 : 24;
+			node.length = std::max(length >> level, 2);
 
 			float before = step > 0 ? m_trace[step - 1].y : s.y;
 			float moved = s.y - before;
@@ -249,10 +284,11 @@ namespace pathfinder {
 			if (s.mode == Mode::Swing) node.choice = upside != wantUp;
 			else node.choice = upside ? !wantUp : wantUp;
 
-			float height = 6.f / (1 << m_level);
-			float motion = 0.2f / (1 << m_level);
+			// where a wave goes next depends on the button only, not on how it moved before
+			float height = (wave ? 3.f : 6.f) / (1 << level);
+			float motion = 0.2f / (1 << level);
 			node.key = mix({
-				step, std::llround(s.x / 4.f), std::llround(s.y / height), std::llround(moved / motion),
+				step, std::llround(s.x / 4.f), std::llround(s.y / height), wave ? 0 : std::llround(moved / motion),
 				static_cast<long long>(s.flags), static_cast<long long>(s.mode)
 			});
 			return node;
@@ -307,6 +343,8 @@ namespace pathfinder {
 			if (!m_usedFlight || m_level + 1 >= LEVELS) return false;
 			m_level++;
 			m_changed = 0;
+			m_close = 0;
+			m_stall = 0;
 			m_nodes.clear();
 			m_known.clear();
 			m_dead.clear();
@@ -367,6 +405,10 @@ namespace pathfinder {
 		std::unordered_map<std::uint64_t, int> m_known;  // presses on the ground
 		std::unordered_set<std::uint64_t> m_dead;        // states in flight
 		int m_level = 0;
+		int m_stall = 0;  // attempts since the best one
+		int m_close = 0;  // how much finer than usual between the two steps below
+		int m_closeFrom = 0;
+		int m_closeTo = 0;
 		bool m_usedFlight = false;
 	};
 
