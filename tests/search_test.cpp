@@ -47,6 +47,10 @@ static int play(pathfinder::Search& search, Level const& level, Game game, int f
 			s.y = y;
 			s.velocity = vy;
 			if (sliding) s.flags |= 1 << 9;
+			// a D block coming up: its surface is the edge of the gap
+			for (auto const& w : level.walls) {
+				if (w.dBlock && step >= w.from - 100 && step < w.to) s.slide = 1;
+			}
 		} else {
 			s.y = static_cast<float>(air ? 100 - (air - 50) * (air - 50) / 25 : 0);
 			s.velocity = static_cast<float>(air ? air - 50 : 0);
@@ -229,6 +233,19 @@ int main() {
 	for (int i = 0; i < 10; i++) narrow.push_back({300 + i * 250, 360 + i * 250, middle[i] - 6, middle[i] + 6});
 	assert(solve(flight(Mode::Wave, narrow, 2900), n));
 	printf("narrow wave: %d attempts\n", n);
+
+	// D blocks: the wave holds and slides along them instead of clicking
+	std::vector<Wall> slides;
+	for (int i = 0; i < 8; i++) slides.push_back({300 + i * 200, 480 + i * 200, 40, 220, true});
+	pathfinder::Search slider;
+	int steps = 0;
+	Level dLevel = flight(Mode::Wave, slides, 2100);
+	assert(play(slider, dLevel, Game{}, 0, [](int, Game const&) {}, steps) == dLevel.end);
+	// the D blocks last from step 300 to 1880: one long press over all of them
+	int longest = 0;
+	for (auto const& p : slider.presses()) longest = std::max(longest, p.hold);
+	printf("D blocks: longest press %d steps\n", longest);
+	assert(longest > 1500);
 
 	// cube, ship, cube
 	Level mixed = flight(Mode::Ship, {{600, 640, 180, 250}, {900, 940, 50, 120}}, 1800);

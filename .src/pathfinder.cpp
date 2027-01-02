@@ -29,6 +29,7 @@ namespace {
 	float s_best = 0.f;
 	bool s_canResume = false;   // stopped by the player while still in the level
 	pathfinder::Search s_search;
+	std::vector<GameObject*> s_dBlocks;  // D blocks of the level, the wave slides along them
 
 	// checkpoints: attempts start near the place that is being solved, and are checked from 0
 	struct Mark {
@@ -107,6 +108,36 @@ namespace {
 			s.holds = orb || player->m_isRobot;
 		}
 		return s;
+	}
+
+	constexpr int D_BLOCK = 1755;
+
+	void findDBlocks(PlayLayer* play) {
+		s_dBlocks.clear();
+		if (!play->m_objects) return;
+		for (unsigned int i = 0; i < play->m_objects->count(); i++) {
+			auto object = static_cast<GameObject*>(play->m_objects->objectAtIndex(i));
+			if (object && object->m_objectID == D_BLOCK) s_dBlocks.push_back(object);
+		}
+	}
+
+	// where the nearest D block at the wave or just ahead of it is: above (1), below (-1), none (0)
+	int slideSide(PlayerObject* player) {
+		auto position = player->getPosition();
+		float nearest = 150.f;
+		int side = 0;
+		for (auto object : s_dBlocks) {
+			// most are nowhere near; those that move are read where they are now
+			if (std::abs(object->getPositionX() - position.x) > 600.f || object->m_isGroupDisabled) continue;
+			auto const& rect = object->getObjectRect();
+			if (rect.getMaxX() < position.x - 10.f || rect.getMinX() > position.x + 120.f) continue;
+			float distance = std::abs(rect.getMidY() - position.y);
+			if (distance < nearest) {
+				nearest = distance;
+				side = rect.getMidY() > position.y ? 1 : -1;
+			}
+		}
+		return side;
 	}
 
 	int currentStep(GJBaseGameLayer* layer) {
@@ -234,6 +265,7 @@ namespace pathfinder {
 		s_dead = false;
 		s_hopeless = false;
 		s_held = false;
+		findDBlocks(play);
 		// the search presses the button itself
 		macro::setRecording(false);
 		macro::setPlaying(false);
@@ -287,6 +319,7 @@ class $modify(PathfinderLayer, PlayLayer) {
 		s_tainted = false;
 		s_label = nullptr;
 		s_marks.clear();
+		s_dBlocks.clear();
 		return PlayLayer::init(level, dontCreateObjects);
 	}
 
@@ -407,7 +440,9 @@ class $modify(PathfinderBaseLayer, GJBaseGameLayer) {
 			int step = currentStep(this);
 			// 40 minutes at most
 			if (step >= 0 && step < 600000) {
-				auto action = s_search.step(step, look(m_player1));
+				auto sample = look(m_player1);
+				if (sample.mode == pathfinder::Mode::Wave) sample.slide = slideSide(m_player1);
+				auto action = s_search.step(step, sample);
 				s_upSteps = action == pathfinder::Action::Up ? s_upSteps + 1 : 0;
 				if (action == pathfinder::Action::GiveUp) {
 					s_dead = true;

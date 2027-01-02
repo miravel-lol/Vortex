@@ -40,6 +40,7 @@ namespace pathfinder {
 		Mode mode = Mode::Ground;
 		bool free = false;   // on the ground: a press here changes something
 		bool holds = false;  // and how long the button stays down matters too
+		int slide = 0;       // wave: a D block to slide along is above (1) or below (-1)
 	};
 
 	enum class Action { Up, Down, GiveUp };
@@ -280,7 +281,8 @@ namespace pathfinder {
 			}
 
 			bool upside = s.flags & 1;
-			bool wantUp = s.y + moved * 60.f < node.target;
+			// a D block is taken over keeping the height: sliding needs no clicks
+			bool wantUp = wave && s.slide != 0 ? s.slide > 0 : s.y + moved * 60.f < node.target;
 			if (s.mode == Mode::Swing) node.choice = upside != wantUp;
 			else node.choice = upside ? !wantUp : wantUp;
 
